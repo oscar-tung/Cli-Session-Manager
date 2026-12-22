@@ -194,6 +194,20 @@ export type StreamEvent =
   | { type: 'error'; key: string; message: string }
   | { type: 'done'; key: string; exitCode: number }
 
+/** App 的安裝方式：決定「更新」按鈕要執行什麼。manual 表示只能到 Release 頁面下載。 */
+export type UpdateMethod = 'scoop' | 'brew' | 'script' | 'manual'
+
+/** GitHub 上有比目前更新的版本時的資訊。 */
+export interface UpdateInfo {
+  current: string
+  latest: string
+  /** Release 頁面網址。 */
+  url: string
+  method: UpdateMethod
+  /** 在終端機執行的更新指令（manual 時沒有）。 */
+  command?: string
+}
+
 export interface AuthStatusInfo {
   provider: ProviderId
   loggedIn: boolean
@@ -250,4 +264,7 @@ export interface Api {
   stopPrompt(key: string): Promise<void>
   replyPermission(key: string, requestId: string, optionId: string): Promise<void>
   onStreamEvent(cb: (ev: StreamEvent) => void): void
+  checkUpdate(): Promise<UpdateInfo | null>
+  /** 在終端機執行更新並結束 App；不支援時回傳 false。 */
+  runUpdate(): Promise<boolean>
 }

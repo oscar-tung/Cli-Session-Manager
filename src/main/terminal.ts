@@ -8,7 +8,15 @@ import { getShellEnv } from './shellEnv'
 const SAFE_ID = /^[0-9A-Za-z_-]+$/
 const SAFE_ARG = /^[0-9A-Za-z._:@/-]+$/
 
-async function launchInSystemTerminal(cmdLine: string, cwd?: string): Promise<void> {
+/**
+ * 在系統終端機執行一行指令（macOS / Linux 為 shell 指令，Windows 為 cmd 指令）。
+ * 預設指令結束後保持 shell 開啟；`closeWhenDone` 時指令結束就關閉視窗（僅 macOS / Linux）。
+ */
+export async function launchInSystemTerminal(
+  cmdLine: string,
+  cwd?: string,
+  opts: { closeWhenDone?: boolean } = {}
+): Promise<void> {
   const dir = cwd && existsSync(cwd) ? cwd : homedir()
 
   if (process.platform === 'win32') {
@@ -28,11 +36,13 @@ async function launchInSystemTerminal(cmdLine: string, cwd?: string): Promise<vo
   }
 
   const cdAndRun = `cd -- ${shQuote(dir)} && ${cmdLine}`
+  // Terminal.app 預設在 shell 正常結束時關閉視窗，所以指令後接 exit 即可。
+  const macScript = opts.closeWhenDone ? `${cdAndRun}; exit` : cdAndRun
 
   if (process.platform === 'darwin') {
     // Terminal.app 會在指令執行後保持 shell 開啟。腳本會嵌入 AppleScript 的字串常值中，
     // 因此要跳脫反斜線與雙引號。
-    const asString = cdAndRun.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    const asString = macScript.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
     const osa = `tell application "Terminal"
   activate
   do script "${asString}"
@@ -45,7 +55,7 @@ end tell`
   // （絕不使用單一需經 shell 分割的字串），並使用該終端機自己的「執行此指令」語法。
   const env = await getShellEnv()
   // 指令結束後保持互動式 shell 開啟。
-  const run = ['bash', '-ilc', `${cdAndRun}; exec "\${SHELL:-bash}" -l`]
+  const run = opts.closeWhenDone ? ['bash', '-ilc', cdAndRun] : ['bash', '-ilc', `${cdAndRun}; exec "\${SHELL:-bash}" -l`]
   const terms: Record<string, string[]> = {
     'gnome-terminal': ['--working-directory', dir, '--', ...run],
     ptyxis: ['--new-window', '--working-directory', dir, '--', ...run],
@@ -78,7 +88,7 @@ end tell`
 }
 
 /** 把字串加上引號，成為單一 POSIX shell 字詞。 */
-function shQuote(s: string): string {
+export function shQuote(s: string): string {
   return `'${s.replace(/'/g, "'\\''")}'`
 }
 

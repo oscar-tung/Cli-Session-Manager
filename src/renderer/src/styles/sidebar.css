@@ -397,3 +397,35 @@ body.resizing {
 #status.error {
   color: var(--danger);
 }
+
+/* 有新版本時的側欄底部提示 */
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--active-accent-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.update-banner:hover {
+  filter: brightness(1.15);
+}
+.update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--active-accent);
+  flex: none;
+}
+.update-cta {
+  margin-left: auto;
+  color: var(--active-accent);
+  font-weight: 600;
+}

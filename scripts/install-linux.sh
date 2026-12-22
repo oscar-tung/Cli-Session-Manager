@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO="oscar-tung/CliSessionManager"
+REPO="oscar-tung/Cli-Session-Manager"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 BIN_PATH="$BIN_DIR/cli-session-manager"
 DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"

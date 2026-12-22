@@ -11,6 +11,7 @@ import { SESSION_STORES } from './providers'
 import { StreamRunner } from './runner'
 import { discoverSkills } from './skills'
 import { openInSystemTerminal } from './terminal'
+import { checkForUpdate, runUpdate } from './update'
 
 let win: BrowserWindow | null = null
 const runner = new StreamRunner((ev) => {
@@ -236,6 +237,8 @@ function registerIpc() {
   ipcMain.handle('shell:openInTerminal', (_e, provider: ProviderId, resumeId?: string, cwd?: string) =>
     openInSystemTerminal(provider, resumeId, cwd)
   )
+  ipcMain.handle('update:check', () => checkForUpdate())
+  ipcMain.handle('update:run', () => runUpdate())
   ipcMain.on('notify:show', (_e, title: string, body: string, key: string) => {
     if (!Notification.isSupported()) return
     const n = new Notification({ title, body })

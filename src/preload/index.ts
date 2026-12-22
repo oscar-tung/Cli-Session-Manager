@@ -43,7 +43,9 @@ const api: Api = {
   replyPermission: (k, reqId, optId) => ipcRenderer.invoke('stream:replyPermission', k, reqId, optId),
   onStreamEvent: (cb) => {
     ipcRenderer.on('stream:event', (_e, ev: StreamEvent) => cb(ev))
-  }
+  },
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  runUpdate: () => ipcRenderer.invoke('update:run')
 }
 
 contextBridge.exposeInMainWorld('api', api)

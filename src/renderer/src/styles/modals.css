@@ -154,3 +154,42 @@
   color: var(--muted);
   font-size: 12px;
 }
+
+/* 更新對話框 */
+.update-how {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.update-warn {
+  color: var(--attention);
+  font-size: 12px;
+}
+.update-modal {
+  position: relative;
+}
+/* 對話框右上角的關閉按鈕 */
+.modal-x {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.modal-x:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}

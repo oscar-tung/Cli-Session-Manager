@@ -4,6 +4,7 @@ import { ensureCapabilities } from './actions/capabilities'
 import { installGlobalKeys } from './actions/keys'
 import { detectClis, refresh } from './actions/sessions'
 import { registerStreamHandlers } from './actions/stream'
+import { checkForUpdate } from './actions/update'
 import { MainPane } from './components/ChatPane'
 import { Modals } from './components/Modals'
 import { Sidebar } from './components/Sidebar'
@@ -43,6 +44,8 @@ function useAppEffects(): void {
     void (async () => {
       await detectClis(false)
       await refresh()
+      // 只在啟動時檢查一次新版本，放在 session 清單之後，避免拖慢首次載入。
+      void checkForUpdate()
     })()
 
     let lastCapSync = 0

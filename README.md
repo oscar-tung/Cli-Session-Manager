@@ -4,8 +4,8 @@
 
 **A desktop interface for managing Claude Code, Antigravity, Codex, and OpenCode CLI sessions.**
 
-[![Release](https://img.shields.io/github/v/release/oscar-tung/CliSessionManager?style=flat-square)](https://github.com/oscar-tung/CliSessionManager/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/oscar-tung/CliSessionManager/release.yml?style=flat-square&label=build)](https://github.com/oscar-tung/CliSessionManager/actions)
+[![Release](https://img.shields.io/github/v/release/oscar-tung/Cli-Session-Manager?style=flat-square)](https://github.com/oscar-tung/Cli-Session-Manager/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/oscar-tung/Cli-Session-Manager/release.yml?style=flat-square&label=build)](https://github.com/oscar-tung/Cli-Session-Manager/actions)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](#安裝--更新--解除安裝)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](package.json)
 
@@ -42,7 +42,7 @@
 
 ```powershell
 # 安裝
-scoop bucket add csm https://github.com/oscar-tung/CliSessionManager
+scoop bucket add csm https://github.com/oscar-tung/Cli-Session-Manager
 scoop install csm/cli-session-manager
 
 # 更新
@@ -56,7 +56,7 @@ scoop uninstall cli-session-manager
 
 ```bash
 # 安裝
-brew tap oscar-tung/csm https://github.com/oscar-tung/CliSessionManager.git
+brew tap oscar-tung/csm https://github.com/oscar-tung/Cli-Session-Manager.git
 brew install --cask --no-quarantine oscar-tung/csm/cli-session-manager
 
 # 更新
@@ -70,21 +70,21 @@ brew uninstall --cask cli-session-manager
 
 ```bash
 # 安裝 / 更新
-curl -fsSL https://raw.githubusercontent.com/oscar-tung/CliSessionManager/main/scripts/install-linux.sh | sh
+curl -fsSL https://raw.githubusercontent.com/oscar-tung/Cli-Session-Manager/main/scripts/install-linux.sh | sh
 
 # 解除安裝
-curl -fsSL https://raw.githubusercontent.com/oscar-tung/CliSessionManager/main/scripts/install-linux.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/oscar-tung/Cli-Session-Manager/main/scripts/install-linux.sh | sh -s -- --uninstall
 ```
 
 ### 直接下載（GitHub Releases）
 
-也可前往 [Releases](https://github.com/oscar-tung/CliSessionManager/releases) 直接下載單一平台檔案（附 `SHA256SUMS.txt` 校驗碼）：
+也可前往 [Releases](https://github.com/oscar-tung/Cli-Session-Manager/releases) 直接下載單一平台檔案（附 `SHA256SUMS.txt` 校驗碼）：
 
 | 平台 | 檔案格式 | 說明 |
 |---|---|---|
 | **Windows** | `cli-session-manager-*-win-x64.zip` | 解壓前建議右鍵「內容 → 解除封鎖」以避免 SmartScreen 攔截 |
 | **macOS** | `cli-session-manager-*-mac-arm64.dmg` | 拖進 Applications；若被 Gatekeeper 擋下請執行 `xattr -cr "/Applications/CLI Session Manager.app"` |
-| **Linux** | `cli-session-manager-*-linux-x64.AppImage` | 加上執行權限 `chmod +x` 後直接執行 |
+| **Linux** | `cli-session-manager-*-linux-x86_64.AppImage` | 加上執行權限 `chmod +x` 後直接執行 |
 
 ## 前置需求
 
@@ -105,15 +105,6 @@ macOS 上 `Ctrl` 改為 `Cmd`。
 | `Y` / `Enter`、`N` / `Esc` | 權限確認卡片：允許 / 拒絕 |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 放大 / 縮小 / 重設對話字級 |
 | `/` | 開啟指令選單（輸入 `/help` 看全部指令） |
-
-## 從原始碼建置
-
-```bash
-npm install
-npm run dev
-```
-
-開發、打包與發佈流程請見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)，程式架構請見 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## License
 

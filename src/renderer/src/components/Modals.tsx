@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { startNewSession } from '../actions/chat'
 import { batchDeleteSessions, cleanPresets, closeModal, enterSelectMode, renameSession, settleConfirm } from '../actions/sessions'
+import { hasRunningChats, runUpdate } from '../actions/update'
 import { api } from '../lib/api'
 import { fmtSize } from '../lib/util'
 import { getState, useStore } from '../store'
-import { TrashIcon } from './icons'
+import { CloseIcon, TrashIcon } from './icons'
 
 export function Modals() {
   return (
@@ -12,6 +13,7 @@ export function Modals() {
       <NewSessionModal />
       <RenameModal />
       <CleanModal />
+      <UpdateModal />
       <ConfirmModal />
     </>
   )
@@ -177,6 +179,41 @@ function CleanModal() {
           </button>
         </div>
       </div>
+    </Backdrop>
+  )
+}
+
+const UPDATE_LABEL = { scoop: 'Scoop', brew: 'Homebrew', script: '安裝腳本', manual: '' } as const
+
+function UpdateModal() {
+  const open = useStore((s) => s.modal?.type === 'update')
+  const info = useStore((s) => s.update)
+  const show = open && Boolean(info)
+  const running = show && hasRunningChats()
+
+  return (
+    <Backdrop id="update-modal" open={show} onClose={closeModal}>
+      {info && (
+        <div className="modal update-modal" role="dialog" aria-modal="true">
+          <button id="update-close" className="modal-x" title="關閉" aria-label="關閉" onClick={closeModal}>
+            <CloseIcon />
+          </button>
+          <h3>有新版本 v{info.latest}</h3>
+          <p className="modal-hint">目前版本 v{info.current}</p>
+          <div className="update-how">
+            {info.command
+              ? `會透過 ${UPDATE_LABEL[info.method]} 更新，App 會暫時關閉，完成後自動重新開啟。`
+              : '會開啟下載頁面，下載新版本安裝即可。'}
+            {running && <div className="update-warn">目前有進行中的 AI 回覆，更新會中斷它們。</div>}
+          </div>
+          <div className="modal-actions">
+            <span className="spacer"></span>
+            <button id="update-run" className="btn primary" onClick={() => void runUpdate()}>
+              {info.command ? '立即更新' : '前往下載'}
+            </button>
+          </div>
+        </div>
+      )}
     </Backdrop>
   )
 }

@@ -18,7 +18,7 @@ const winSha = values['win-sha'] || '0'.repeat(64)
 const macFile = values['mac-file'] || `cli-session-manager-${version}-mac-arm64.dmg`
 const macSha = values['mac-sha'] || '0'.repeat(64)
 
-const repo = 'https://github.com/oscar-tung/CliSessionManager'
+const repo = 'https://github.com/oscar-tung/Cli-Session-Manager'
 const baseUrl = `${repo}/releases/download/v${version}`
 
 const scoopManifest = {

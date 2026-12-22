@@ -15,6 +15,7 @@ import {
   togglePin,
   toggleSelected
 } from '../actions/sessions'
+import { openUpdateModal } from '../actions/update'
 import { api } from '../lib/api'
 import {
   basename,
@@ -49,6 +50,7 @@ export function Sidebar() {
       <SearchRow />
       <BatchBar />
       <SessionList />
+      <UpdateBanner />
       <StatusLine />
     </aside>
   )
@@ -264,6 +266,19 @@ function BatchBar() {
         取消
       </button>
     </div>
+  )
+}
+
+/** 有新版本時顯示在側欄底部，點擊開啟更新對話框。 */
+function UpdateBanner() {
+  const latest = useStore((s) => s.update?.latest)
+  if (!latest) return null
+  return (
+    <button id="update-banner" className="update-banner" onClick={openUpdateModal} title="查看更新內容">
+      <span className="update-dot" aria-hidden="true"></span>
+      <span>有新版本 v{latest}</span>
+      <span className="update-cta">更新</span>
+    </button>
   )
 }
 

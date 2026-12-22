@@ -31,6 +31,7 @@ src/
 | `cliExec.ts`、`procUtil.ts` | 執行子程序（不開主控台視窗）、整棵程序樹終止 |
 | `terminal.ts` | 在系統原生終端機開啟接續指令 |
 | `toolSummary.ts` | 把工具呼叫參數濃縮成一行說明 |
+| `update.ts` | 啟動時查詢 GitHub 最新 Release；依安裝方式（Scoop / Homebrew / Linux 安裝腳本）產生更新腳本在終端機執行：等 App 結束、更新、確認新版已安裝後自動重新開啟；失敗時終端機停住顯示錯誤。其他安裝方式開啟下載頁面 |
 
 ### 各 CLI 的對話方式
 

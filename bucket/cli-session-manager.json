@@ -1,12 +1,12 @@
 {
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Desktop UI to browse, resume and delete Claude Code / Antigravity / Codex CLI sessions",
-  "homepage": "https://github.com/oscar-tung/CliSessionManager",
+  "homepage": "https://github.com/oscar-tung/Cli-Session-Manager",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/oscar-tung/CliSessionManager/releases/download/v0.4.0/cli-session-manager-0.4.0-win-x64.zip",
-      "hash": "9be9727321e4544b1fe75621c94717ed477f6f51d3f2a609a3a8e3fb5931f68c"
+      "url": "https://github.com/oscar-tung/Cli-Session-Manager/releases/download/v0.5.0/cli-session-manager-0.5.0-win-x64.zip",
+      "hash": "d5b3a5dc4db9d013d1b88ae6b65bb85115b5d30f88115f032cbfa0a80930b4b0"
     }
   },
   "shortcuts": [
@@ -19,7 +19,7 @@
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/oscar-tung/CliSessionManager/releases/download/v$version/cli-session-manager-$version-win-x64.zip"
+        "url": "https://github.com/oscar-tung/Cli-Session-Manager/releases/download/v$version/cli-session-manager-$version-win-x64.zip"
       }
     }
   }

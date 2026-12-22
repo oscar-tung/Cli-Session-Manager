@@ -15,6 +15,7 @@ import type {
   ProviderId,
   SessionInfo,
   SlashSkill,
+  UpdateInfo,
   UsageInfo
 } from '../../shared/types'
 import { api } from './lib/api'
@@ -93,7 +94,11 @@ export interface DrawerState {
   openedAt?: number
 }
 
-export type ModalState = { type: 'new' } | { type: 'rename'; session: SessionInfo } | { type: 'clean' }
+export type ModalState =
+  | { type: 'new' }
+  | { type: 'rename'; session: SessionInfo }
+  | { type: 'clean' }
+  | { type: 'update' }
 
 export interface ConfirmOptions {
   title: string
@@ -137,6 +142,8 @@ export interface AppState {
   toast: { text: string; error: boolean; id: number } | null
   /** 每分鐘遞增一次，讓相對時間（「3 分鐘前」）重新渲染。 */
   clock: number
+  /** 啟動時查到的新版本（沒有新版時為 null）。 */
+  update: UpdateInfo | null
 }
 
 // ---------------------------------------------------------------- 常數
@@ -178,7 +185,8 @@ export const useStore = create<AppState>()(
 
     status: { text: '', error: false },
     toast: null,
-    clock: 0
+    clock: 0,
+    update: null
   }))
 )
 
