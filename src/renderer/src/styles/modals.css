@@ -193,3 +193,37 @@
   background: rgba(255, 255, 255, 0.08);
   color: var(--text);
 }
+
+/* 新 session：全部檢視時選擇要用的 CLI */
+.new-cli-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.new-cli {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 12px;
+  white-space: nowrap;
+  color: var(--text);
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  border-radius: 999px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.new-cli:hover:not(:disabled) {
+  background: #333;
+}
+.new-cli.active {
+  border-color: var(--active-accent);
+  background: var(--active-accent-soft);
+}
+.new-cli:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

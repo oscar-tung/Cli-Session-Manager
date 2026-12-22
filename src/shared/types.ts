@@ -1,3 +1,5 @@
+import type { Lang } from './i18n'
+
 export type ProviderId = 'claude' | 'agy' | 'codex' | 'opencode'
 
 export interface CliStatus {
@@ -115,8 +117,12 @@ export interface UsageQuotaRow {
   group: string
   window: string
   percent?: number
+  /** true：percent 是已使用（Claude）；否則是剩餘（agy、Codex） */
+  used?: boolean
   statusText: string
   resetAt?: string
+  /** CLI 給的重置時間文字（無法轉成日期時使用） */
+  resetText?: string
 }
 
 export interface UsageInfo {
@@ -143,6 +149,9 @@ export interface ChatMessage {
   pickerSub?: string
   timestamp?: number
   model?: string
+  /** 使用者訊息附帶的圖片（data URL）；從紀錄載入時只記數量。 */
+  images?: string[]
+  imageCount?: number
   streaming?: boolean
   isError?: boolean
 }
@@ -152,12 +161,21 @@ export interface SlashSkill {
   argsHint?: string
   description?: string
   source: 'command' | 'project' | 'user' | 'builtin'
+  /** CLI 自己公布的指令：送出時直接交給 CLI 執行。 */
+  native?: boolean
+}
+
+/** 隨訊息送出的圖片（base64，不含 data: 前綴）。 */
+export interface ImageAttachment {
+  mimeType: string
+  data: string
 }
 
 export interface SendPromptOptions {
   key: string
   provider: ProviderId
   prompt: string
+  images?: ImageAttachment[]
   resumeId?: string
   newSessionId?: string
   cwd?: string
@@ -182,7 +200,9 @@ export interface PermissionRequestPayload {
 }
 
 export type StreamEvent =
-  | { type: 'session'; key: string; sessionId: string; model?: string; mode?: string; skills?: string[] }
+  | { type: 'session'; key: string; sessionId: string; model?: string; mode?: string }
+  /** CLI 公布了它支援的 slash 指令 */
+  | { type: 'commands'; key: string; commands: SlashSkill[] }
   | { type: 'text_delta'; key: string; delta: string }
   | { type: 'thinking_delta'; key: string; delta: string }
   | { type: 'tool_start'; key: string; id: string; name: string; summary?: string }
@@ -229,6 +249,10 @@ export type SessionMenuAction =
 
 export interface Api {
   homeDir: string
+  /** 啟動時的介面語言（由主程序決定）。 */
+  lang: Lang
+  /** 儲存介面語言；renderer 之後要重新載入。 */
+  setLang(lang: Lang): Promise<void>
   platform: NodeJS.Platform
   checkClis(force?: boolean): Promise<Record<ProviderId, CliStatus>>
   getCapabilities(provider: ProviderId, cwd?: string): Promise<ProviderCapabilities>
@@ -239,7 +263,16 @@ export interface Api {
   getUsage(provider: ProviderId): Promise<UsageInfo>
   readCliConfig(provider: ProviderId): Promise<CliConfigInfo>
   listSessions(provider: ProviderId): Promise<SessionInfo[]>
-  loadTranscript(provider: ProviderId, id: string): Promise<{ messages: ChatMessage[]; cwd?: string }>
+  loadTranscript(
+    provider: ProviderId,
+    id: string
+  ): Promise<{ messages: ChatMessage[]; cwd?: string }>
+  /** 列出工作目錄下符合關鍵字的檔案（相對路徑），給 `@` 提及用。 */
+  /** 工作目錄的 git 變更（Codex 的 /diff）。 */
+  gitDiff(cwd: string): Promise<string>
+  /** Claude /context 的輸出（Markdown），不寫入對話紀錄。 */
+  claudeContext(sessionId?: string, cwd?: string): Promise<string>
+  searchFiles(cwd: string, query: string): Promise<string[]>
   listSkills(provider: ProviderId, cwd?: string): Promise<SlashSkill[]>
   deleteSession(provider: ProviderId, id: string): Promise<void>
   deleteSessions(provider: ProviderId, ids: string[]): Promise<{ deleted: number; failed: number }>

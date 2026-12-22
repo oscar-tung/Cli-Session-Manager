@@ -6,6 +6,7 @@ import { resolveCliBinary } from '../cliDetect'
 import { agyDir } from '../cliPaths'
 import { getShellEnv } from '../shellEnv'
 import { summarizeToolArgs } from '../toolSummary'
+import { t } from '../../shared/i18n'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ROW =
@@ -83,7 +84,7 @@ async function sniffAgyCwd(id: string): Promise<string | undefined> {
 export async function deleteAgySession(id: string): Promise<void> {
   if (!UUID.test(id)) throw new Error('Invalid conversation id')
   const res = await runAgy(['conversations', 'clean', '--yes', id])
-  if (res === null) throw new Error('Antigravity CLI (agy) 未安裝')
+  if (res === null) throw new Error(t('Antigravity CLI (agy) 未安裝'))
 }
 
 export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMessage[]; cwd?: string }> {

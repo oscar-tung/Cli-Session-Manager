@@ -120,14 +120,16 @@ input {
 #list::-webkit-scrollbar,
 #messages::-webkit-scrollbar,
 #composer-input::-webkit-scrollbar,
-#slash-menu::-webkit-scrollbar {
+#slash-menu::-webkit-scrollbar,
+#mention-menu::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 #list::-webkit-scrollbar-thumb,
 #messages::-webkit-scrollbar-thumb,
 #composer-input::-webkit-scrollbar-thumb,
-#slash-menu::-webkit-scrollbar-thumb {
+#slash-menu::-webkit-scrollbar-thumb,
+#mention-menu::-webkit-scrollbar-thumb {
   background: #363636;
   border-radius: 4px;
 }

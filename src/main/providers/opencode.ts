@@ -7,6 +7,7 @@ import { resolveCliBinary } from '../cliDetect'
 import { opencodeDataDir } from '../cliPaths'
 import { getShellEnv } from '../shellEnv'
 import { summarizeToolArgs } from '../toolSummary'
+import { t } from '../../shared/i18n'
 
 export const OPENCODE_ID = /^[0-9A-Za-z_-]{4,80}$/
 
@@ -54,7 +55,7 @@ export async function deleteOpencodeSession(id: string): Promise<void> {
   const env = await getShellEnv()
   const resolved = resolveCliBinary('opencode', env)
   if (!resolved) {
-    throw new Error('找不到 opencode CLI')
+    throw new Error(t('找不到 opencode CLI'))
   }
   await new Promise<void>((resolve, reject) => {
     execFile(

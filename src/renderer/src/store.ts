@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
 import type { Draft } from 'immer'
-import { PROVIDERS } from '../../shared/providers'
+import { ALL_PROVIDERS, PROVIDERS } from '../../shared/providers'
 import type {
   ChatMessage,
   CliStatus,
@@ -19,6 +19,7 @@ import type {
   UsageInfo
 } from '../../shared/types'
 import { api } from './lib/api'
+import { t } from '../../shared/i18n'
 
 // ---------------------------------------------------------------- 型別
 export interface ChatViewState {
@@ -34,8 +35,12 @@ export interface ChatViewState {
   attention: boolean
   /** 回覆進行中輸入的文字；回覆結束時以一個 prompt 送出（比照各 CLI）。 */
   queued: string
+  /** 排隊訊息附帶的圖片（data URL）。 */
+  queuedImages: string[]
   /** 此對話的輸入框文字。 */
   draft: string
+  /** 輸入框中待送出的圖片（data URL）。 */
+  attachments: string[]
   skills: SlashSkill[]
   skillsLoaded: boolean
   /** 透過下拉選單或 `/model`、`/mode`、`/effort` 設定的單一對話覆寫值 */
@@ -58,6 +63,18 @@ export interface SlashCandidate {
 
 export type GroupMode = 'project' | 'time'
 
+/** 側欄要顯示哪個 CLI 的 session；all 表示全部混在一起。 */
+export type ListView = ProviderId | 'all'
+
+/** `@` 檔案提及選單。start 是 `@` 在輸入框中的位置。 */
+export interface MentionState {
+  key: string
+  start: number
+  query: string
+  items: string[]
+  index: number
+}
+
 export interface DrawerAction {
   id: string
   label: string
@@ -70,6 +87,16 @@ export type DrawerBody =
   | { type: 'note'; text: string }
   | { type: 'kv'; rows: [string, string][]; raw?: string }
   | { type: 'usage'; info: UsageInfo; userTurns: number; toolCalls: number }
+  | {
+      type: 'context'
+      model: string
+      used: string
+      total: string
+      percent?: number
+      categories: { name: string; tokens: string; percent: number }[]
+      /** 類別表以外的內容（MCP 工具、記憶檔、Skills…），Markdown */
+      rest: string
+    }
 
 export interface DrawerState {
   chatKey: string
@@ -109,7 +136,9 @@ export interface ConfirmOptions {
 }
 
 export interface AppState {
+  /** 新對話使用的 CLI，也是側欄選單在單一 CLI 檢視時選到的那個。 */
   provider: ProviderId
+  view: ListView
   groupMode: GroupMode
   notifyEnabled: boolean
   chatFontSize: number
@@ -129,12 +158,13 @@ export interface AppState {
   alias: Record<string, string>
   activeKey: string | null
   /** 每個 provider 目前的對話，讓切換 provider 時顯示該 AI 自己的對話與模型。 */
-  activeKeyByProvider: Record<ProviderId, string | null>
+  activeKeyByProvider: Record<ListView, string | null>
 
   drawer: DrawerState | null
   /** slash 選單已被關閉（Esc / 已選取），在輸入框文字改變前保持隱藏。 */
   slashHidden: boolean
   slashIndex: number
+  mention: MentionState | null
   modal: ModalState | null
   confirm: ConfirmOptions | null
 
@@ -158,7 +188,8 @@ const perProvider = <T,>(v: T): Record<ProviderId, T> => ({ claude: v, agy: v, c
 export const useStore = create<AppState>()(
   immer(() => ({
     provider: (localStorage.getItem('provider') as ProviderId) || 'claude',
-    groupMode: (localStorage.getItem('groupMode') as GroupMode) || 'project',
+    view: (localStorage.getItem('view') as ListView) || 'all',
+    groupMode: (localStorage.getItem('groupMode') as GroupMode) || 'time',
     notifyEnabled: localStorage.getItem('notifyEnabled') !== '0',
     chatFontSize: clampFont(parseInt(localStorage.getItem('chatFontSize') || '', 10) || DEFAULT_FONT_SIZE),
     filter: '',
@@ -175,11 +206,12 @@ export const useStore = create<AppState>()(
     chats: {},
     alias: {},
     activeKey: null,
-    activeKeyByProvider: perProvider<string | null>(null),
+    activeKeyByProvider: { ...perProvider<string | null>(null), all: null },
 
     drawer: null,
     slashHidden: false,
     slashIndex: 0,
+    mention: null,
     modal: null,
     confirm: null,
 
@@ -243,9 +275,14 @@ export function findSession(s: AppState, key: string): SessionInfo | undefined {
   }
   return undefined
 }
+/** 目前檢視中的 session（全部檢視時合併各 CLI，依更新時間排序）。 */
+export function viewSessions(s: AppState): SessionInfo[] {
+  if (s.view !== 'all') return s.sessions[s.view]
+  return ALL_PROVIDERS.flatMap((p) => s.sessions[p]).sort((a, b) => b.updatedAt - a.updatedAt)
+}
 export function visibleSessions(s: AppState): SessionInfo[] {
   const q = s.filter.toLowerCase()
-  return s.sessions[s.provider].filter(
+  return viewSessions(s).filter(
     (x) =>
       !q ||
       x.title.toLowerCase().includes(q) ||
@@ -277,7 +314,7 @@ export function setChatFontSize(next: number): void {
   mutate((s) => {
     s.chatFontSize = size
   })
-  setStatus(`對話字體：${size}px`)
+  setStatus(t('對話字體：{0}px', size))
 }
 
 export function hideSlashMenu(): void {
@@ -288,9 +325,10 @@ export function hideSlashMenu(): void {
 }
 
 export function closeDrawer(): void {
-  const { drawer, provider } = getState()
+  const { drawer } = getState()
   if (!drawer) return
-  if (drawer.id === 'login-running') void api.cancelCliLogin(provider)
+  const c = getState().chats[drawer.chatKey]
+  if (drawer.id === 'login-running') void api.cancelCliLogin(c?.provider ?? getState().provider)
   mutate((s) => {
     s.drawer = null
   })

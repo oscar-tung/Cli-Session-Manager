@@ -3,6 +3,7 @@ import type { OrchestratorSelection } from '../../../shared/types'
 import { commitOrchestratorSelection, updateOrchDraftField } from '../actions/drawer'
 import { chooseDrawerChoice, handleDrawerAction, moveDrawerSelection } from '../actions/drawerInput'
 import { focusComposer } from '../lib/composer'
+import { renderMarkdown } from '../lib/markdown'
 import { formatOrchSummary, resolveOrchSelection, shortModelName } from '../lib/util'
 import {
   closeDrawer,
@@ -13,6 +14,7 @@ import {
   type DrawerBody,
   type DrawerState
 } from '../store'
+import { locale, t } from '../../../shared/i18n'
 
 /** 停靠在輸入框上方的 CLI 風格面板（選擇器與資訊面板）。 */
 export function Drawer() {
@@ -41,7 +43,7 @@ export function Drawer() {
         <button
           type="button"
           className="drawer-close"
-          title="關閉 (Esc)"
+          title={t('關閉 (Esc)')}
           onClick={() => {
             closeDrawer()
             afterClick()
@@ -79,21 +81,22 @@ export function Drawer() {
 }
 
 function footHint(d: DrawerState): string {
-  if (d.loading) return 'Esc 關閉'
-  if (d.kind === 'orchestrator' && d.orchDraft) return 'Tab 切換欄位 · ←→ 調整 · Enter 套用 · Esc 關閉'
+  if (d.loading) return t('Esc 關閉')
+  if (d.kind === 'orchestrator' && d.orchDraft) return t('Tab 切換欄位 · ←→ 調整 · Enter 套用 · Esc 關閉')
   if (d.kind === 'picker' && d.choices) {
-    const hasOrch = Boolean(getState().capabilities[getState().provider]?.orchestrator)
+    const provider = getState().chats[d.chatKey]?.provider
+    const hasOrch = Boolean(provider && getState().capabilities[provider]?.orchestrator)
     if (d.pickerKind === 'model' && d.choices[d.index]?.value === 'orchestrator' && hasOrch) {
-      return '↑↓ 移動 · Tab 欄位 · ←→ 調整 · Enter 確認 · Esc 關閉'
+      return t('↑↓ 移動 · Tab 欄位 · ←→ 調整 · Enter 確認 · Esc 關閉')
     }
-    return `↑↓ 移動 · Enter 確認 · Esc ${d.pickerKind === 'mcp-action' || d.pickerKind === 'plugin-action' ? '返回' : '關閉'}`
+    return t('↑↓ 移動 · Enter 確認 · Esc {0}', d.pickerKind === 'mcp-action' || d.pickerKind === 'plugin-action' ? t('返回') : t('關閉'))
   }
-  return 'Esc 關閉'
+  return t('Esc 關閉')
 }
 
 function DrawerContent({ d, c }: { d: DrawerState; c: ChatViewState }) {
   const cap = useStore((s) => s.capabilities[c.provider])
-  if (d.loading) return <div className="drawer-note">載入中…</div>
+  if (d.loading) return <div className="drawer-note">{t('載入中…')}</div>
   if (d.kind === 'orchestrator' && d.orchDraft) {
     return <OrchPanel c={c} draft={d.orchDraft} activeField={d.orchField ?? 0} showConfirm={false} />
   }
@@ -181,6 +184,8 @@ function InfoBody({ body }: { body: DrawerBody }) {
           )}
         </>
       )
+    case 'context':
+      return <ContextView body={body} />
     case 'usage': {
       const { info } = body
       let main: React.ReactNode
@@ -190,18 +195,20 @@ function InfoBody({ body }: { body: DrawerBody }) {
             {info.quotas.map((q, i) => (
               <div key={i} className="usage-row">
                 <div className="usage-row-top">
-                  <span className="usage-name">
-                    {q.group} · {q.window}
-                  </span>
+                  <span className="usage-name">{q.group ? `${q.group} · ${q.window}` : q.window}</span>
                   <span className="usage-meta">
                     {q.statusText}
-                    {q.resetAt ? ` · 重置：${new Date(q.resetAt).toLocaleString('zh-TW')}` : ''}
+                    {q.resetAt
+                      ? t(' · 重置：{0}', new Date(q.resetAt).toLocaleString(locale()))
+                      : q.resetText
+                        ? t(' · 重置：{0}', q.resetText)
+                        : ''}
                   </span>
                 </div>
                 {q.percent !== undefined && (
                   <div className="usage-bar-track">
                     <div
-                      className={`usage-bar-fill${q.percent <= 15 ? ' low' : ''}`}
+                      className={`usage-bar-fill${(q.used ? q.percent >= 85 : q.percent <= 15) ? ' low' : ''}`}
                       style={{ width: `${Math.max(0, Math.min(100, q.percent))}%` }}
                     />
                   </div>
@@ -210,21 +217,69 @@ function InfoBody({ body }: { body: DrawerBody }) {
             ))}
           </div>
         )
+        if (info.account && Object.keys(info.account).length > 0) {
+          main = (
+            <>
+              {main}
+              <KvGrid rows={Object.entries(info.account)} />
+            </>
+          )
+        }
       } else if (info.account && Object.keys(info.account).length > 0) {
         main = <KvGrid rows={Object.entries(info.account)} />
       } else {
-        main = <pre className="drawer-pre">{info.raw || '無額度資料'}</pre>
+        main = <pre className="drawer-pre">{info.raw || t('無額度資料')}</pre>
       }
       return (
         <>
           {main}
           <div className="usage-foot">
-            目前對話：{body.userTurns} 輪提問 · {body.toolCalls} 次工具呼叫
+            {t('目前對話：')}{body.userTurns}{t(' 輪提問 · ')}{body.toolCalls}{t(' 次工具呼叫')}
           </div>
         </>
       )
     }
   }
+}
+
+// ---------------------------------------------------------------- Claude /context
+const CTX_COLORS = ['#7aa2f7', '#bb9af7', '#7dcfff', '#9ece6a', '#e0af68', '#f7768e', '#73daca', '#ff9e64', '#c0caf5']
+
+/** 與終端機 /context 相同的資料，用堆疊長條圖顯示各類別佔用。 */
+function ContextView({ body }: { body: Extract<DrawerBody, { type: 'context' }> }) {
+  const color = (name: string, i: number) =>
+    /free/i.test(name) ? 'transparent' : /buffer/i.test(name) ? '#5b5f6b' : CTX_COLORS[i % CTX_COLORS.length]
+  return (
+    <>
+      <div className="ctx-head">
+        <span className="ctx-model">{body.model}</span>
+        <span className="ctx-total">
+          {body.used} / {body.total} tokens{body.percent !== undefined ? ` (${body.percent}%)` : ''}
+        </span>
+      </div>
+      <div className="ctx-bar">
+        {body.categories.map((c, i) => (
+          <span
+            key={c.name}
+            className={/buffer/i.test(c.name) ? 'ctx-seg buffer' : 'ctx-seg'}
+            title={`${c.name}：${c.tokens}（${c.percent}%）`}
+            style={{ width: `${c.percent}%`, background: color(c.name, i) }}
+          />
+        ))}
+      </div>
+      <div className="ctx-legend">
+        {body.categories.map((c, i) => (
+          <div key={c.name} className="ctx-row">
+            <span className={/free/i.test(c.name) ? 'ctx-swatch free' : 'ctx-swatch'} style={{ background: color(c.name, i) }} />
+            <span className="ctx-name">{c.name}</span>
+            <span className="ctx-tokens">{c.tokens}</span>
+            <span className="ctx-pct">{c.percent}%</span>
+          </div>
+        ))}
+      </div>
+      {body.rest && <div className="drawer-md md" dangerouslySetInnerHTML={{ __html: renderMarkdown(body.rest) }} />}
+    </>
+  )
 }
 
 // ---------------------------------------------------------------- orchestrator 設定（agy）
@@ -313,7 +368,7 @@ function OrchPanel(props: { c: ChatViewState; draft: OrchestratorSelection; acti
               focusComposer()
             }}
           >
-            確認 ↵
+            {t('確認 ↵')}
           </button>
         </div>
       )}

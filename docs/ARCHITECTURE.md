@@ -23,9 +23,16 @@ src/
 | `providers/` | 各 CLI 的 session 來源：列出、讀取對話紀錄、刪除。`index.ts` 的 `SESSION_STORES` 是註冊表 |
 | `runner.ts` | `StreamRunner`：送出 prompt、解析串流並轉成統一的 `StreamEvent` |
 | `acpClient.ts` | Agent Client Protocol（JSON-RPC over stdio）客戶端，給 agy 與 opencode 使用 |
+| `codexAppClient.ts` | `codex app-server`（JSON-RPC over stdio）客戶端：對話、權限請求、中斷、模型清單、額度；`/compact`、`/review`、`/init` 對應到 `thread/compact/start`、`review/start` 與內建提示 |
+| `attachments.ts` | 圖片附件寫成暫存檔（給只吃檔案路徑的 Codex），一天後清掉 |
+| `fileSearch.ts` | `@` 提及的檔案搜尋：走訪工作目錄、略過 `node_modules` 等資料夾，結果快取 30 秒 |
 | `models.ts` | 各 CLI 的可用模型、模式、思考強度（`ProviderCapabilities`） |
 | `skills.ts` | `/` 選單：App 共用指令加上各 CLI 的 Skills 與自訂指令 |
+| `nativeCommands.ts` | 各 CLI 自己公布的 `/` 指令（Claude init 的 `slash_commands`、ACP 的 `available_commands_update`），存在 `userData/native-commands.json`。這些指令送出時直接交給 CLI；只有 `send.ts` 的 `APP_COMMANDS`（模型、模式、對話、管理介面）一定由 App 處理 |
+| `gitDiff.ts` | Codex `/diff`：工作目錄的 git 變更 |
+| `claudeLocal.ts` | 在背景執行 Claude 的 `/usage`、`/context`（`--no-session-persistence`，不寫入對話紀錄），資料交給 App 的面板以圖形顯示 |
 | `mcp.ts`、`cliCommands.ts` | `mcp`、`plugins`、用量、設定檔等子指令 |
+| `rateLimits.ts` | Codex `/usage`：app-server `account/rateLimits/read` 的額度 |
 | `auth.ts` | 登入狀態、登入 / 登出流程 |
 | `cliDetect.ts`、`cliPaths.ts`、`shellEnv.ts` | 找 CLI 執行檔、各 CLI 設定目錄、補齊 GUI 程式缺少的登入 shell `PATH` |
 | `cliExec.ts`、`procUtil.ts` | 執行子程序（不開主控台視窗）、整棵程序樹終止 |
@@ -39,7 +46,7 @@ src/
 |---|---|---|
 | Claude Code | `~/.claude/projects/*/*.jsonl` | `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`，stdin 維持開啟以回覆權限請求 |
 | Antigravity | `agy conversations list` | `agy acp --stdio`（ACP） |
-| Codex | `~/.codex/sessions/**/rollout-*.jsonl` | `codex exec --json`，接續用 `exec resume <id>` |
+| Codex | `~/.codex/sessions/**/rollout-*.jsonl` | `codex app-server`：`thread/start` 或 `thread/resume`，每輪 `turn/start`；模式對應 `approvalPolicy` 與 `sandbox`（見 `MODE_POLICY`） |
 | OpenCode | `opencode.db`（SQLite，`node:sqlite` 讀取，XDG 目錄） | `opencode acp`（ACP） |
 
 新增一個 CLI 需要：`shared/providers.ts` 的 `ProviderSpec`、`main/providers/` 的 session store、`runner.ts` 的對話方式、`models.ts` 的能力描述，以及 `cliPaths.ts` / `auth.ts` 的對應項目。
@@ -66,18 +73,22 @@ styles/        CSS（以 id / class 選取，無 CSS-in-JS）
 
 - **狀態只在 store**：修改一律透過 `mutate((s) => { ... })`（Immer draft）。元件用 selector 讀取，selector 回傳物件或陣列時要用 `useShallow`，否則會無限重繪。
 - **邏輯在 actions**：元件不直接呼叫 `window.api`，也不寫流程邏輯。
-- **import 方向單向、無循環**：`lib`、`store` → `actions` → `components`。actions 內部依序為 `capabilities ← chat ← sessions ← drawer ← send ← drawerInput ← keys`，`stream` 依賴 `chat`、`send`、`sessions`。
+- **import 方向單向、無循環**：`lib`、`store` → `actions` → `components`。actions 內部依序為 `capabilities ← chat ← sessions ← drawer ← send ← drawerInput ← keys`，`stream` 依賴 `chat`、`send`、`sessions`；`attachments`、`mention` 只依賴 `lib` 與 `store`。
 - **DOM id / class 是契約**：CSS 與 `docs/DEVELOPMENT.md` 提到的 CDP 測試腳本都依賴它們，改名要一起改。容器以 `hidden` 屬性切換顯示，因為 CSS 依賴 `[hidden]`。
 
 ### 重要資料流
 
 - **串流**：main 送出 `StreamEvent` → `actions/stream.ts` 的 `onStreamEvent` 更新對應對話。`done` 時若有排隊訊息會自動送出。串流 handler 只註冊一次（StrictMode 下也是），因為 IPC bridge 沒有取消訂閱。
-- **輸入框**：受控 textarea，值是每個對話各自的 `draft`。
-- **排隊**：回覆進行中送出的文字併入該對話的 `queued`；`Esc` 中斷時退回輸入框且不自動送出。
+- **側欄檢視**：`view` 是 `'all'` 或單一 CLI；`provider` 是新對話要用的 CLI，開啟對話時會跟著換成該對話的 CLI。`viewSessions()` 合併各 CLI 的清單。
+- **輸入框**：受控 textarea，值是每個對話各自的 `draft`；圖片附件是 `attachments`（data URL），送出時轉成 base64 傳給 main。
+- **`@` 提及**：`actions/mention.ts` 依游標前的 `@關鍵字` 呼叫 `searchFiles`，狀態在 store 的 `mention`。
+- **排隊**：回覆進行中送出的文字併入該對話的 `queued`（圖片在 `queuedImages`）；`Esc` 中斷時退回輸入框且不自動送出。
 - **抽屜面板**（`/status`、`/model` 等）：內容是有型別的資料（`DrawerBody`），不拼 HTML 字串。
 - **打字機效果**：`AssistantMessage` 以 requestAnimationFrame 逐步顯示新串流進來的文字，載入既有紀錄時直接顯示全文。
 
 ## 共用 `src/shared`
+
+- `i18n.ts`、`i18n.en.ts`：介面語言。中文原文就是翻譯的 key，英文查不到時顯示中文。語言存在 `userData/preferences.json`，main 啟動時由 `main/lang.ts`（`index.ts` 第一個 import）讀取，renderer 透過 preload 同步取得；切換時存檔並重新載入畫面。
 
 - `types.ts`：所有跨程序型別與 `Api` 介面。
 - `providers.ts`：各 CLI 的名稱、接續指令等靜態描述。

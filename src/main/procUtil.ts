@@ -24,3 +24,8 @@ export function killTree(child: ChildProcess): Promise<void> {
     resolve()
   })
 }
+
+/** 超過時間就以 timeout 錯誤結束。 */
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
+}

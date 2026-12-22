@@ -3,6 +3,7 @@ import { deleteSession, openRenameModal, togglePin } from '../actions/sessions'
 import { api } from '../lib/api'
 import { shortPath } from '../lib/util'
 import { currentMode, findSession, isInstalled, selectActiveChat, useStore } from '../store'
+import { t } from '../../../shared/i18n'
 
 export function Header() {
   const c = useStore(selectActiveChat)
@@ -21,9 +22,9 @@ export function Header() {
   const sub = [
     providerName(c.provider),
     c.cwd ? shortPath(c.cwd) : '',
-    session?.id ?? c.sessionId ?? '新對話',
+    session?.id ?? c.sessionId ?? t('新對話'),
     `mode: ${mode}`,
-    c.running ? '執行中…' : ''
+    c.running ? t('執行中…') : ''
   ]
     .filter(Boolean)
     .join(' · ')
@@ -39,25 +40,25 @@ export function Header() {
           id="btn-pin"
           className={`btn icon${session?.pinned ? ' active' : ''}`}
           hidden={!session}
-          title={session?.pinned ? '取消釘選' : '釘選到最上方'}
+          title={session?.pinned ? t('取消釘選') : t('釘選到最上方')}
           onClick={() => session && void togglePin(session)}
         >
           📌
         </button>
-        <button id="btn-rename" className="btn icon" hidden={!session} title="重新命名" onClick={() => session && openRenameModal(session)}>
+        <button id="btn-rename" className="btn icon" hidden={!session} title={t('重新命名')} onClick={() => session && openRenameModal(session)}>
           ✎
         </button>
         <button
           id="btn-terminal"
           className="btn"
-          title="在系統原生終端機開啟此對話"
+          title={t('在系統原生終端機開啟此對話')}
           disabled={!installed}
           onClick={() => void api.openInTerminal(c.provider, c.sessionId, c.cwd)}
         >
-          &gt;_ 終端機開啟
+          {t('>_ 終端機開啟')}
         </button>
-        <button id="btn-delete" className="btn danger" hidden={!session} title="刪除 session" onClick={() => session && void deleteSession(session)}>
-          刪除
+        <button id="btn-delete" className="btn danger" hidden={!session} title={t('刪除 session')} onClick={() => session && void deleteSession(session)}>
+          {t('刪除')}
         </button>
       </div>
     </header>

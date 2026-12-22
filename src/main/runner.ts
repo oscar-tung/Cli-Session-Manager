@@ -3,10 +3,13 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { PermissionOption, ProviderId, SendPromptOptions, StreamEvent } from '../shared/types'
 import { AcpClient } from './acpClient'
+import { CodexAppClient } from './codexAppClient'
 import { resolveCliBinary } from './cliDetect'
 import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { summarizeToolArgs } from './toolSummary'
+import { claudeNativeCommands, setNativeCommands } from './nativeCommands'
+import { t } from '../shared/i18n'
 
 const SAFE_ID = /^[0-9A-Za-z_-]+$/
 const SAFE_TOKEN = /^[0-9A-Za-z._:-]+$/
@@ -17,6 +20,7 @@ export class StreamRunner {
   private procs = new Map<string, ChildProcess>()
   private agyAcp: AcpClient
   private opencodeAcp: AcpClient
+  private codexApp: CodexAppClient
   private claudePerms = new Map<
     string,
     { key: string; child: ChildProcess; input: any; suggestions?: any[] }
@@ -25,6 +29,7 @@ export class StreamRunner {
   constructor(private emit: Emit) {
     this.agyAcp = new AcpClient('agy', ['acp', '--stdio'], emit)
     this.opencodeAcp = new AcpClient('opencode', ['acp'], emit)
+    this.codexApp = new CodexAppClient(emit)
   }
 
   async send(o: SendPromptOptions): Promise<void> {
@@ -36,6 +41,15 @@ export class StreamRunner {
     if (o.provider === 'opencode') {
       return this.opencodeAcp.send(o)
     }
+    if (o.provider === 'codex') {
+      try {
+        await this.codexApp.send(o)
+      } catch (err) {
+        this.emit({ type: 'error', key: o.key, message: err instanceof Error ? err.message : String(err) })
+        this.emit({ type: 'done', key: o.key, exitCode: 1 })
+      }
+      return
+    }
 
     const env = await getShellEnv()
     const resolved = resolveCliBinary(o.provider, env)
@@ -43,28 +57,35 @@ export class StreamRunner {
       this.emit({
         type: 'error',
         key: o.key,
-        message: `找不到 ${o.provider} CLI，請先安裝並確認已加入 PATH。`
+        message: t('找不到 {0} CLI，請先安裝並確認已加入 PATH。', o.provider)
       })
       this.emit({ type: 'done', key: o.key, exitCode: 127 })
       return
     }
 
     const cwd = o.cwd && existsSync(o.cwd) ? o.cwd : homedir()
-    const args = [...resolved.prefixArgs, ...buildCliArgs(o)]
+    const args = [...resolved.prefixArgs, ...buildClaudeArgs(o)]
 
     const child = spawn(resolved.file, args, {
       cwd,
       env: env as NodeJS.ProcessEnv,
-      // Claude 需要保持 stdin 開啟，用於 stream-json 輸入與雙向 control_response；其他 CLI 不使用 stdin
-      stdio: [o.provider === 'claude' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      // stdin 保持開啟，用於 stream-json 輸入與雙向 control_response
+      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     })
     this.procs.set(o.key, child)
 
-    if (o.provider === 'claude' && child.stdin && !child.stdin.destroyed) {
-      child.stdin.write(
-        JSON.stringify({ type: 'user', message: { role: 'user', content: o.prompt } }) + '\n'
-      )
+    if (child.stdin && !child.stdin.destroyed) {
+      const content = o.images?.length
+        ? [
+            ...o.images.map((img) => ({
+              type: 'image',
+              source: { type: 'base64', media_type: img.mimeType, data: img.data }
+            })),
+            ...(o.prompt ? [{ type: 'text', text: o.prompt }] : [])
+          ]
+        : o.prompt
+      child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n')
     }
 
     let stdoutBuf = ''
@@ -81,8 +102,7 @@ export class StreamRunner {
       } catch {
         return
       }
-      if (o.provider === 'claude') this.parseClaudeEvent(o.key, obj, claudeBlocks, child)
-      else this.parseCodexEvent(o.key, obj)
+      this.parseClaudeEvent(o.key, obj, claudeBlocks, child)
     }
 
     child.stdout?.setEncoding('utf8')
@@ -148,14 +168,14 @@ export class StreamRunner {
           req.permission_suggestions.some((s: any) => s?.type === 'setMode' && s?.mode === 'acceptEdits'))
 
       const options: PermissionOption[] = [
-        { optionId: 'allow', name: '允許一次', kind: 'allow_once' }
+        { optionId: 'allow', name: t('允許一次'), kind: 'allow_once' }
       ]
       if (isEditTool) {
-        options.push({ optionId: '__accept_edits__', name: '允許並自動接受本對話編輯', kind: 'allow_always' })
+        options.push({ optionId: '__accept_edits__', name: t('允許並自動接受本對話編輯'), kind: 'allow_always' })
       } else if (Array.isArray(req.permission_suggestions) && req.permission_suggestions.length > 0) {
-        options.push({ optionId: 'allow_always', name: '總是允許', kind: 'allow_always' })
+        options.push({ optionId: 'allow_always', name: t('總是允許'), kind: 'allow_always' })
       }
-      options.push({ optionId: 'deny', name: '拒絕', kind: 'reject_once' })
+      options.push({ optionId: 'deny', name: t('拒絕'), kind: 'reject_once' })
 
       this.claudePerms.set(requestId, {
         key,
@@ -182,9 +202,13 @@ export class StreamRunner {
         key,
         sessionId: obj.session_id,
         model: obj.model,
-        mode: typeof obj.permissionMode === 'string' && obj.permissionMode ? obj.permissionMode : undefined,
-        skills: Array.isArray(obj.skills) ? obj.skills : Array.isArray(obj.slash_commands) ? obj.slash_commands : undefined
+        mode: typeof obj.permissionMode === 'string' && obj.permissionMode ? obj.permissionMode : undefined
       })
+      const commands = claudeNativeCommands(obj)
+      if (commands) {
+        setNativeCommands('claude', commands)
+        this.emit({ type: 'commands', key, commands })
+      }
       return
     }
     if (obj.type === 'stream_event' && obj.event) {
@@ -229,42 +253,14 @@ export class StreamRunner {
       if (obj.session_id) this.emit({ type: 'session', key, sessionId: obj.session_id })
       if (obj.is_error && typeof obj.result === 'string') {
         this.emit({ type: 'error', key, message: obj.result })
+      } else if (typeof obj.result === 'string' && obj.result) {
+        // CLI 本機處理的指令（例如 /usage、/context）沒有逐字串流，結果只在這裡；
+        // 一般回覆已經串流過，renderer 只在目前文字較短時才取代
+        this.emit({ type: 'replace_text', key, text: obj.result })
       }
       if (child.stdin && !child.stdin.destroyed) {
         child.stdin.end()
       }
-    }
-  }
-
-  // ---------------------------------------------------------------- Codex `--json` 解析
-  private parseCodexEvent(key: string, obj: any) {
-    if (obj.type === 'thread.started' && obj.thread_id) {
-      this.emit({ type: 'session', key, sessionId: obj.thread_id })
-      return
-    }
-    if ((obj.type === 'item.started' || obj.type === 'item.updated' || obj.type === 'item.completed') && obj.item) {
-      const it = obj.item
-      const id = it.id || `cx-${it.type}`
-      if (it.type === 'agent_message' && typeof it.text === 'string') {
-        if (obj.type === 'item.completed') {
-          this.emit({ type: 'replace_text', key, text: it.text })
-        }
-      } else if (it.type === 'reasoning' && typeof it.text === 'string') {
-        if (obj.type === 'item.completed') {
-          this.emit({ type: 'thinking_delta', key, delta: it.text + '\n' })
-        }
-      } else if (it.type === 'command_execution' || it.type === 'mcp_tool_call' || it.type === 'file_change') {
-        const name = it.tool || it.type
-        const summary = it.command || it.path || undefined
-        this.emit({ type: 'tool_start', key, id, name, summary })
-        if (obj.type === 'item.completed') {
-          this.emit({ type: 'tool_done', key, id, isError: it.status === 'failed' || (it.exit_code ?? 0) !== 0 })
-        }
-      }
-      return
-    }
-    if (obj.type === 'error' && obj.message) {
-      this.emit({ type: 'error', key, message: String(obj.message) })
     }
   }
 
@@ -273,6 +269,9 @@ export class StreamRunner {
       return true
     }
     if (this.opencodeAcp.replyPermission(key, requestId, optionId)) {
+      return true
+    }
+    if (this.codexApp.replyPermission(key, requestId, optionId)) {
       return true
     }
     const entry = this.claudePerms.get(requestId)
@@ -326,6 +325,7 @@ export class StreamRunner {
   async stop(key: string): Promise<void> {
     await this.agyAcp.stop(key)
     await this.opencodeAcp.stop(key)
+    await this.codexApp.stop(key)
     this.clearClaudePerms(key)
     const child = this.procs.get(key)
     if (!child) return
@@ -349,47 +349,35 @@ export class StreamRunner {
   resetProvider(provider: ProviderId): void {
     if (provider === 'agy') this.agyAcp.shutdown()
     else if (provider === 'opencode') this.opencodeAcp.shutdown()
+    else if (provider === 'codex') this.codexApp.shutdown()
   }
 
   stopAll(): void {
     this.agyAcp.shutdown()
     this.opencodeAcp.shutdown()
+    this.codexApp.shutdown()
     for (const [k] of this.procs) {
       void this.stop(k)
     }
   }
 }
 
-function buildCliArgs(o: SendPromptOptions): string[] {
-  if (o.provider === 'claude') {
-    const args = [
-      '-p',
-      '--verbose',
-      '--input-format',
-      'stream-json',
-      '--output-format',
-      'stream-json',
-      '--include-partial-messages',
-      '--permission-prompt-tool',
-      'stdio'
-    ]
-    if (o.resumeId && SAFE_ID.test(o.resumeId)) args.push('--resume', o.resumeId)
-    else if (o.newSessionId && SAFE_ID.test(o.newSessionId)) args.push('--session-id', o.newSessionId)
-    if (o.model && SAFE_TOKEN.test(o.model)) args.push('--model', o.model)
-    if (o.mode && SAFE_TOKEN.test(o.mode)) args.push('--permission-mode', o.mode)
-    if (o.effort && SAFE_TOKEN.test(o.effort)) args.push('--effort', o.effort)
-    return args
-  }
-
-  // Codex CLI
-  const args = ['exec', '--json']
+function buildClaudeArgs(o: SendPromptOptions): string[] {
+  const args = [
+    '-p',
+    '--verbose',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--include-partial-messages',
+    '--permission-prompt-tool',
+    'stdio'
+  ]
+  if (o.resumeId && SAFE_ID.test(o.resumeId)) args.push('--resume', o.resumeId)
+  else if (o.newSessionId && SAFE_ID.test(o.newSessionId)) args.push('--session-id', o.newSessionId)
   if (o.model && SAFE_TOKEN.test(o.model)) args.push('--model', o.model)
-  if (o.mode === 'full-auto') args.push('--full-auto')
-  else if (o.mode === 'bypass') args.push('--dangerously-bypass-approvals-and-sandbox')
-  if (o.resumeId && SAFE_ID.test(o.resumeId)) {
-    args.push('resume', o.resumeId, o.prompt)
-  } else {
-    args.push(o.prompt)
-  }
+  if (o.mode && SAFE_TOKEN.test(o.mode)) args.push('--permission-mode', o.mode)
+  if (o.effort && SAFE_TOKEN.test(o.effort)) args.push('--effort', o.effort)
   return args
 }

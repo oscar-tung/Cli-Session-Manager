@@ -1,3 +1,5 @@
+// 必須最先載入：設定介面語言，其他模組載入時才會用到正確的語言
+import { saveLang } from './lang'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, screen, shell } from 'electron'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
@@ -11,7 +13,11 @@ import { SESSION_STORES } from './providers'
 import { StreamRunner } from './runner'
 import { discoverSkills } from './skills'
 import { openInSystemTerminal } from './terminal'
+import { searchFiles } from './fileSearch'
 import { checkForUpdate, runUpdate } from './update'
+import { gitDiff } from './gitDiff'
+import { runClaudeLocalCommand } from './claudeLocal'
+import { getLang, t, type Lang } from '../shared/i18n'
 
 let win: BrowserWindow | null = null
 const runner = new StreamRunner((ev) => {
@@ -162,6 +168,20 @@ function registerIpc() {
     return s.isValidId(id) ? s.transcript(id) : { messages: [] }
   })
 
+  ipcMain.on('lang:get', (e) => {
+    e.returnValue = getLang()
+  })
+  ipcMain.handle('lang:set', (_e, lang: Lang) => {
+    if (lang === 'zh-TW' || lang === 'en') saveLang(lang)
+  })
+
+  ipcMain.handle('claude:context', (_e, sessionId?: string, cwd?: string) =>
+    runClaudeLocalCommand('context', sessionId ? String(sessionId) : undefined, cwd ? String(cwd) : undefined)
+  )
+  ipcMain.handle('git:diff', (_e, cwd: string) => gitDiff(String(cwd || '')))
+
+  ipcMain.handle('files:search', (_e, cwd: string, query: string) => searchFiles(String(cwd || ''), String(query || '')))
+
   ipcMain.handle('skills:list', (_e, provider: ProviderId, cwd?: string) =>
     discoverSkills(provider, cwd)
   )
@@ -194,7 +214,7 @@ function registerIpc() {
 
   ipcMain.handle('dialog:pickFolder', async (_e, defaultPath?: string) => {
     const r = await dialog.showOpenDialog(win!, {
-      title: '選擇工作目錄',
+      title: t('選擇工作目錄'),
       defaultPath,
       properties: ['openDirectory', 'createDirectory']
     })
@@ -214,16 +234,16 @@ function registerIpc() {
         let chosen: SessionMenuAction = null
         const pick = (a: SessionMenuAction) => () => (chosen = a)
         const menu = Menu.buildFromTemplate([
-          { label: '開啟對話', click: pick('open') },
-          { label: '在系統終端機開啟', click: pick('open-terminal') },
+          { label: t('開啟對話'), click: pick('open') },
+          { label: t('在系統終端機開啟'), click: pick('open-terminal') },
           { type: 'separator' },
-          { label: opts?.pinned ? '取消釘選' : '釘選到最上方', click: pick('pin') },
-          { label: '重新命名…', click: pick('rename') },
+          { label: opts?.pinned ? t('取消釘選') : t('釘選到最上方'), click: pick('pin') },
+          { label: t('重新命名…'), click: pick('rename') },
           { type: 'separator' },
-          { label: '複製 resume 指令', click: pick('copy-command') },
-          { label: '開啟工作目錄', click: pick('reveal') },
+          { label: t('複製 resume 指令'), click: pick('copy-command') },
+          { label: t('開啟工作目錄'), click: pick('reveal') },
           { type: 'separator' },
-          { label: '刪除…', click: pick('delete') }
+          { label: t('刪除…'), click: pick('delete') }
         ])
         menu.popup({ window: win!, callback: () => setImmediate(() => resolve(chosen)) })
       })

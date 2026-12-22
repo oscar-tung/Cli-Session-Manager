@@ -4,6 +4,8 @@ import type { Api, StreamEvent } from '../shared/types'
 
 const api: Api = {
   homeDir: homedir(),
+  lang: ipcRenderer.sendSync('lang:get'),
+  setLang: (l) => ipcRenderer.invoke('lang:set', l),
   platform: process.platform,
   checkClis: (force) => ipcRenderer.invoke('cli:check', force),
   getCapabilities: (p, cwd) => ipcRenderer.invoke('cli:capabilities', p, cwd),
@@ -15,6 +17,9 @@ const api: Api = {
   readCliConfig: (p) => ipcRenderer.invoke('cli:readConfig', p),
   listSessions: (p) => ipcRenderer.invoke('sessions:list', p),
   loadTranscript: (p, id) => ipcRenderer.invoke('sessions:transcript', p, id),
+  gitDiff: (cwd) => ipcRenderer.invoke('git:diff', cwd),
+  claudeContext: (sessionId, cwd) => ipcRenderer.invoke('claude:context', sessionId, cwd),
+  searchFiles: (cwd, q) => ipcRenderer.invoke('files:search', cwd, q),
   listSkills: (p, cwd) => ipcRenderer.invoke('skills:list', p, cwd),
   deleteSession: (p, id) => ipcRenderer.invoke('sessions:delete', p, id),
   deleteSessions: (p, ids) => ipcRenderer.invoke('sessions:deleteMany', p, ids),

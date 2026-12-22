@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { addImageFiles, isImageFile } from '../actions/attachments'
 import { api } from '../lib/api'
 import { composerElement } from '../lib/composer'
 import { quotePath } from '../lib/util'
@@ -6,6 +7,7 @@ import { closeDrawer, getState, isInstalled, selectActiveChat, setDraft, useStor
 import { ComposerArea } from './Composer'
 import { Header } from './Header'
 import { MessageList } from './Messages'
+import { t } from '../../../shared/i18n'
 
 export function MainPane() {
   const hasChat = useStore((s) => Boolean(selectActiveChat(s)))
@@ -16,8 +18,8 @@ export function MainPane() {
       <div id="empty" hidden={hasChat}>
         <div className="empty-inner">
           <h2>CLI Session Manager</h2>
-          <p>從左側點選一個 session 瀏覽並繼續對話，或按「＋ 新 session」開始。</p>
-          <p className="hint">輸入 / 可直接選用 Skills · 拖曳檔案自動帶入路徑 · 點擊網址直接開啟</p>
+          <p>{t('從左側點選一個 session 瀏覽並繼續對話，或按「＋ 新 session」開始。')}</p>
+          <p className="hint">{t('輸入 / 選用指令與 Skills · @ 提及檔案 · 貼上或拖曳圖片 · 拖曳檔案帶入路徑')}</p>
         </div>
       </div>
     </main>
@@ -58,13 +60,17 @@ function ChatPane() {
         setDragging(false)
         if (!canDrop(ev) || !ev.dataTransfer.files.length) return
         ev.preventDefault()
-        insertDroppedPaths(Array.from(ev.dataTransfer.files))
+        const files = Array.from(ev.dataTransfer.files)
+        const key = getState().activeKey
+        // 圖片變成附件，其他檔案插入路徑
+        if (key) void addImageFiles(key, files.filter(isImageFile))
+        insertDroppedPaths(files.filter((f) => !isImageFile(f)))
       }}
     >
       <MessageList />
       <ComposerArea />
       <div id="drop-overlay" hidden={!dragging}>
-        <div className="drop-box">放開滑鼠以插入檔案路徑</div>
+        <div className="drop-box">{t('放開滑鼠：圖片會附加到訊息，其他檔案插入路徑')}</div>
       </div>
     </section>
   )

@@ -3,6 +3,7 @@ import type { ChatMessage, ToolCallItem } from '../../../shared/types'
 import { api } from '../lib/api'
 import { injectStreamCursor, renderMarkdown } from '../lib/markdown'
 import { selectActiveChat, useStore } from '../store'
+import { t } from '../../../shared/i18n'
 
 /** 距離底部多少 px 以內時，清單會持續跟隨新輸出。 */
 const STICK_PX = 90
@@ -56,15 +57,15 @@ export function MessageList() {
     const copyBtn = target.closest<HTMLButtonElement>('.copy-code-btn')
     if (copyBtn) {
       api.copyText(copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent ?? '')
-      copyBtn.textContent = '已複製 ✓'
-      setTimeout(() => (copyBtn.textContent = '複製'), 1500)
+      copyBtn.textContent = t('已複製 ✓')
+      setTimeout(() => (copyBtn.textContent = t('複製')), 1500)
     }
   }
 
   let body: React.ReactNode
-  if (!loaded) body = <div className="chat-empty-hint">載入對話紀錄中…</div>
+  if (!loaded) body = <div className="chat-empty-hint">{t('載入對話紀錄中…')}</div>
   else if (!messages || messages.length === 0)
-    body = <div className="chat-empty-hint">❯ 輸入訊息開始對話，或輸入 / 查看指令與 Skills（/model · /mode · /effort · /compact）</div>
+    body = <div className="chat-empty-hint">{t('❯ 輸入訊息開始對話，或輸入 / 查看指令與 Skills（/model · /mode · /effort · /compact）')}</div>
   else body = messages.map((m) => <MessageRow key={m.id} m={m} />)
 
   return (
@@ -81,7 +82,17 @@ const MessageRow = memo(function MessageRow({ m }: { m: ChatMessage }) {
     return (
       <div className="cli-user">
         <span className="prompt-glyph">❯</span>
-        <div className="prompt-text">{m.text}</div>
+        <div className="prompt-body">
+          {m.images && m.images.length > 0 && (
+            <div className="prompt-images">
+              {m.images.map((url, i) => (
+                <img key={i} src={url} alt={t('圖片 {0}', i + 1)} />
+              ))}
+            </div>
+          )}
+          {!m.images?.length && m.imageCount ? <div className="prompt-image-count">🖼 {m.imageCount}{t(' 張圖片')}</div> : null}
+          {m.text && <div className="prompt-text">{m.text}</div>}
+        </div>
       </div>
     )
   }
@@ -190,12 +201,12 @@ function summarizeTools(tools: ToolCallItem[]): { text: string; errCount: number
     else counts.other++
   }
   const parts: string[] = []
-  if (counts.read) parts.push(`讀取 ${counts.read} 個檔案`)
-  if (counts.search) parts.push(`搜尋 ${counts.search} 次`)
-  if (counts.edit) parts.push(`編輯 ${counts.edit} 個檔案`)
-  if (counts.cmd) parts.push(`執行 ${counts.cmd} 次指令`)
-  if (counts.other) parts.push(`其他操作 ${counts.other} 次`)
-  return { text: parts.join('、') || `執行 ${tools.length} 項操作`, errCount }
+  if (counts.read) parts.push(t('讀取 {0} 個檔案', counts.read))
+  if (counts.search) parts.push(t('搜尋 {0} 次', counts.search))
+  if (counts.edit) parts.push(t('編輯 {0} 個檔案', counts.edit))
+  if (counts.cmd) parts.push(t('執行 {0} 次指令', counts.cmd))
+  if (counts.other) parts.push(t('其他操作 {0} 次', counts.other))
+  return { text: parts.join('、') || t('執行 {0} 項操作', tools.length), errCount }
 }
 
 function ToolLine({ t }: { t: ToolCallItem }) {
@@ -219,7 +230,7 @@ function ToolsGroup({ tools }: { tools: ToolCallItem[] }) {
         <span className={`tg-dot${errCount ? ' err' : ''}`}>●</span>
         <span>{text}</span>
         <span className="tg-meta">
-          （共 {tools.length} 步{errCount ? ` · ${errCount} 失敗` : ''}，點擊展開）
+          {t('（共 ')}{tools.length}{t(' 步')}{errCount ? t(' · {0} 失敗', errCount) : ''}{t('，點擊展開）')}
         </span>
       </summary>
       <div className="cli-tools-list">

@@ -6,6 +6,7 @@ import { findSession, getChat, getState, mutate, showToast } from '../store'
 import { showChat } from './chat'
 import { sendQueuedPrompt } from './send'
 import { refresh } from './sessions'
+import { t } from '../../../shared/i18n'
 
 function notifyIfBackground(key: string, body: string): boolean {
   const s = getState()
@@ -23,7 +24,7 @@ function onStreamEvent(ev: StreamEvent): void {
   if (!getChat(key)) return
 
   if (ev.type === 'permission_request') {
-    const isBg = notifyIfBackground(key, `需要確認權限：${ev.request.toolName}`)
+    const isBg = notifyIfBackground(key, t('需要確認權限：{0}', ev.request.toolName))
     mutate((s) => {
       const c = s.chats[key]
       c.pendingPerm = ev.request
@@ -38,11 +39,26 @@ function onStreamEvent(ev: StreamEvent): void {
     })
     return
   }
+  if (ev.type === 'commands') {
+    mutate((s) => {
+      const c = s.chats[key]
+      if (!c) return
+      for (const cmd of ev.commands) {
+        const hit = c.skills.find((x) => x.name === cmd.name)
+        if (hit) {
+          hit.native = true
+          hit.description ??= cmd.description
+          hit.argsHint ??= cmd.argsHint
+        } else c.skills.push({ ...cmd })
+      }
+    })
+    return
+  }
   if (ev.type === 'mode_changed') {
     mutate((s) => {
       s.chats[key].mode = ev.mode
     })
-    if (key === getState().activeKey) showToast(`已切換為 ${ev.mode}（本對話自動允許編輯）`)
+    if (key === getState().activeKey) showToast(t('已切換為 {0}（本對話自動允許編輯）', ev.mode))
     return
   }
 
@@ -66,15 +82,6 @@ function onStreamEvent(ev: StreamEvent): void {
         if (ev.model && !last.model) last.model = ev.model
         const cap = s.capabilities[c.provider]
         if (ev.mode && !c.mode && cap?.modes.some((m) => m.id === ev.mode)) cap.defaultMode = ev.mode
-        if (ev.skills?.length) {
-          const existing = new Set(c.skills.map((x) => x.name))
-          for (const name of ev.skills) {
-            if (name && !existing.has(name)) {
-              c.skills.push({ name, source: 'command' })
-              existing.add(name)
-            }
-          }
-        }
         return
       }
       case 'text_delta':
@@ -119,7 +126,7 @@ function onStreamEvent(ev: StreamEvent): void {
   })
 
   if (ev.type === 'done') {
-    if (notifyIfBackground(key, finishedWithError ? '執行發生錯誤' : '已完成回覆')) {
+    if (notifyIfBackground(key, finishedWithError ? t('執行發生錯誤') : t('已完成回覆'))) {
       mutate((s) => {
         s.chats[key].attention = true
       })
@@ -140,10 +147,11 @@ export function registerStreamHandlers(): void {
   api.onFocusSession((key) => {
     const c = getChat(key)
     if (!c) return
-    if (c.provider !== getState().provider) {
-      localStorage.setItem('provider', c.provider)
+    const view = getState().view
+    if (view !== 'all' && view !== c.provider) {
+      localStorage.setItem('view', c.provider)
       mutate((s) => {
-        s.provider = c.provider
+        s.view = c.provider
       })
     }
     void showChat(key)

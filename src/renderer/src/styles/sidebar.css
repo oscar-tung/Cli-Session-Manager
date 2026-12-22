@@ -63,6 +63,15 @@ body.resizing {
 .ps-dot[data-provider='opencode'] {
   background: var(--accent-opencode);
 }
+/* 全部檢視：四色圓點 */
+.ps-dot[data-provider='all'] {
+  background: conic-gradient(
+    var(--accent-claude) 0 25%,
+    var(--accent-agy) 0 50%,
+    var(--accent-codex) 0 75%,
+    var(--accent-opencode) 0
+  );
+}
 .ps-label {
   flex: 1;
   min-width: 0;
@@ -322,6 +331,46 @@ body.resizing {
   background: var(--attention);
   box-shadow: 0 0 6px var(--attention);
 }
+/* 等待權限確認：比「已完成」更需要使用者處理，用閃爍提示 */
+.item.waiting .dot {
+  background: var(--attention);
+  box-shadow: 0 0 6px var(--attention);
+  animation: waiting-pulse 1.2s ease-in-out infinite;
+}
+@keyframes waiting-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.state-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  vertical-align: 1px;
+}
+.state-badge.waiting {
+  color: #1c1e22;
+  background: var(--attention);
+  font-weight: 600;
+}
+/* 全部檢視：CLI 標籤（文字用各 CLI 主色） */
+.item-cli {
+  margin-right: 6px;
+  font-weight: 600;
+  color: var(--accent-claude);
+}
+.item-cli[data-provider='agy'] {
+  color: var(--accent-agy);
+}
+.item-cli[data-provider='codex'] {
+  color: var(--accent-codex);
+}
+.item-cli[data-provider='opencode'] {
+  color: var(--accent-opencode);
+}
 .item .body {
   flex: 1;
   min-width: 0;
@@ -428,4 +477,10 @@ body.resizing {
   margin-left: auto;
   color: var(--active-accent);
   font-weight: 600;
+}
+
+/* 語言切換按鈕：文字比圖示小一點 */
+.lang-btn {
+  font-size: 11.5px;
+  font-weight: 700;
 }

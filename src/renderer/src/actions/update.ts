@@ -1,6 +1,7 @@
 /** 啟動時檢查新版本與執行更新。 */
 import { api } from '../lib/api'
 import { getState, mutate, showToast } from '../store'
+import { t } from '../../../shared/i18n'
 
 /** 查詢新版本，有的話在側欄顯示提示（提示會一直保留）。查詢失敗時靜默略過。 */
 export async function checkForUpdate(): Promise<void> {
@@ -35,7 +36,7 @@ export async function runUpdate(): Promise<void> {
   }
   const started = await api.runUpdate().catch(() => false)
   if (!started) {
-    showToast('無法啟動更新，已改為開啟下載頁面', true)
+    showToast(t('無法啟動更新，已改為開啟下載頁面'), true)
     api.openExternal(info.url)
   }
 }

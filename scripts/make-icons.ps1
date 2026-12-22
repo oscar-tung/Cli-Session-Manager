@@ -29,6 +29,9 @@ $bgBottom = [System.Drawing.ColorTranslator]::FromHtml('#191B1F')
 $barColors = @('#E08A6B', '#6BA0F7', '#34C39E', '#AC97F8') |
   ForEach-Object { [System.Drawing.ColorTranslator]::FromHtml($_) }
 $barEnds = @(772, 722, 772, 692)
+# 底板邊距與中間圖案的放大倍率（深色工作列上底板不明顯，圖案要夠大才不會顯得小）
+$pad = 16
+$glyphScale = 1.2
 
 function New-RoundedRectPath([single]$x, [single]$y, [single]$w, [single]$h, [single]$r) {
   $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
@@ -52,8 +55,8 @@ function New-IconBitmap([int]$size) {
   $g.Clear([System.Drawing.Color]::Transparent)
 
   # 主體：帶有柔和垂直漸層的圓角方形。
-  $bodyRect = [System.Drawing.RectangleF]::new(32 * $s, 32 * $s, 960 * $s, 960 * $s)
-  $body = New-RoundedRectPath $bodyRect.X $bodyRect.Y $bodyRect.Width $bodyRect.Height (224 * $s)
+  $bodyRect = [System.Drawing.RectangleF]::new($pad * $s, $pad * $s, (1024 - 2 * $pad) * $s, (1024 - 2 * $pad) * $s)
+  $body = New-RoundedRectPath $bodyRect.X $bodyRect.Y $bodyRect.Width $bodyRect.Height (232 * $s)
   $fill = [System.Drawing.Drawing2D.LinearGradientBrush]::new($bodyRect, $bgTop, $bgBottom, [single]90)
   $blend = [System.Drawing.Drawing2D.ColorBlend]::new(3)
   $blend.Colors = @($bgTop, $bgMid, $bgBottom)
@@ -62,10 +65,15 @@ function New-IconBitmap([int]$size) {
   $g.FillPath($fill, $body)
 
   # 內側邊緣高光。
-  $rimRect = [System.Drawing.RectangleF]::new(34 * $s, 34 * $s, 956 * $s, 956 * $s)
-  $rim = New-RoundedRectPath $rimRect.X $rimRect.Y $rimRect.Width $rimRect.Height (222 * $s)
+  $rimRect = [System.Drawing.RectangleF]::new(($pad + 2) * $s, ($pad + 2) * $s, (1020 - 2 * $pad) * $s, (1020 - 2 * $pad) * $s)
+  $rim = New-RoundedRectPath $rimRect.X $rimRect.Y $rimRect.Width $rimRect.Height (230 * $s)
   $rimPen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(23, 255, 255, 255), [single](4 * $s))
   $g.DrawPath($rimPen, $rim)
+
+  # 中間圖案以畫布中心放大
+  $g.TranslateTransform([single](512 * $s), [single](512 * $s))
+  $g.ScaleTransform([single]$glyphScale, [single]$glyphScale)
+  $g.TranslateTransform([single](-512 * $s), [single](-512 * $s))
 
   # 終端機提示符號 chevron。
   $chevPen = [System.Drawing.Pen]::new($chevInk, [single](68 * $s))
@@ -87,6 +95,7 @@ function New-IconBitmap([int]$size) {
     $pen.Dispose()
   }
 
+  $g.ResetTransform()
   $chevPath.Dispose(); $chevPen.Dispose()
   $rimPen.Dispose(); $rim.Dispose(); $fill.Dispose(); $body.Dispose()
   $g.Dispose()

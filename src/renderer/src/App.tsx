@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { getLang } from '../../shared/i18n'
 import { ALL_PROVIDERS } from '../../shared/providers'
 import { ensureCapabilities } from './actions/capabilities'
 import { installGlobalKeys } from './actions/keys'
@@ -35,6 +36,10 @@ function useAppEffects(): void {
   }, [provider])
 
   useEffect(() => {
+    document.documentElement.lang = getLang()
+  }, [])
+
+  useEffect(() => {
     document.documentElement.style.setProperty('--chat-fs', `${fontSize}px`)
   }, [fontSize])
 
@@ -61,11 +66,11 @@ function useAppEffects(): void {
         lastCapSync = Date.now()
         void ensureCapabilities(s.provider, true, active?.cwd)
       }
-      void refresh(s.provider, true)
+      void refresh(undefined, true)
     }
     window.addEventListener('focus', onFocus)
     const poll = setInterval(() => {
-      if (document.hasFocus()) void refresh(getState().provider, true)
+      if (document.hasFocus()) void refresh(undefined, true)
     }, 15000)
     const clock = setInterval(
       () =>

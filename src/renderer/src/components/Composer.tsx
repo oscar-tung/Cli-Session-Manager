@@ -5,6 +5,8 @@ import { cycleChatMode, replyPermission, restoreQueuedToComposer, setChatOption,
 import { openModeDrawer, openOrchDrawer } from '../actions/drawer'
 import { handleDrawerKeydown } from '../actions/drawerInput'
 import { handlePermissionShortcut } from '../actions/keys'
+import { addImageFiles, removeAttachment } from '../actions/attachments'
+import { applyMention, closeMention, moveMention, updateMention } from '../actions/mention'
 import { applySlashCandidate, sendCurrentPrompt, visibleSlashItems } from '../actions/send'
 import { registerComposer } from '../lib/composer'
 import { findCurrentModelOption, formatOrchSummary, modeKind, resolveOrchSelection } from '../lib/util'
@@ -22,6 +24,7 @@ import {
   type ChatViewState
 } from '../store'
 import { Drawer } from './Drawer'
+import { t } from '../../../shared/i18n'
 
 /** 停靠在對話底部的所有元素：toast、面板、slash 選單、權限卡片、排隊列、輸入框。 */
 export function ComposerArea() {
@@ -30,6 +33,7 @@ export function ComposerArea() {
       <Toast />
       <Drawer />
       <SlashMenu />
+      <MentionMenu />
       <PermissionCard />
       <QueueBar />
       <ComposerCard />
@@ -100,6 +104,39 @@ function SlashMenu() {
   )
 }
 
+/** `@` 檔案提及選單（樣式沿用 slash 選單）。 */
+function MentionMenu() {
+  const mention = useStore((s) => (s.mention && s.mention.key === s.activeKey ? s.mention : null))
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    ref.current?.querySelector('.slash-item.active')?.scrollIntoView({ block: 'nearest' })
+  }, [mention?.index])
+  const items = mention?.items ?? []
+  return (
+    <div id="mention-menu" ref={ref} hidden={items.length === 0}>
+      {items.map((path, idx) => {
+        const isDir = path.endsWith('/')
+        const trimmed = path.replace(/\/$/, '')
+        const cut = trimmed.lastIndexOf('/')
+        return (
+          <div
+            key={path}
+            className={`slash-item${idx === mention!.index ? ' active' : ''}`}
+            onMouseDown={(ev) => {
+              ev.preventDefault()
+              applyMention(path)
+            }}
+          >
+            <span className="slash-name">{(cut >= 0 ? trimmed.slice(cut + 1) : trimmed) + (isDir ? '/' : '')}</span>
+            <span className="slash-tag">{isDir ? t('資料夾') : t('檔案')}</span>
+            <span className="slash-desc">{cut >= 0 ? trimmed.slice(0, cut + 1) : ''}</span>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function PermissionCard() {
   const c = useStore(selectActiveChat)
   const req = c?.pendingPerm
@@ -124,7 +161,7 @@ function PermissionCard() {
           </button>
         ))}
         <span className="perm-hint">
-          {hasAlways ? 'Y / Enter 允許 · A / Shift+Tab 總是允許 · N / Esc 拒絕' : 'Y / Enter 允許 · N / Esc 拒絕'}
+          {hasAlways ? t('Y / Enter 允許 · A / Shift+Tab 總是允許 · N / Esc 拒絕') : t('Y / Enter 允許 · N / Esc 拒絕')}
         </span>
       </div>
     </div>
@@ -141,9 +178,9 @@ function QueueBar() {
     <div id="queue-bar" className="queue-bar" hidden={!queued}>
       {queued && (
         <>
-          <span className="queue-label">已排隊</span>
+          <span className="queue-label">{t('已排隊')}</span>
           <span className="queue-text">{queued}</span>
-          <span className="queue-tip">↑ 編輯 · Esc 中斷</span>
+          <span className="queue-tip">{t('↑ 編輯 · Esc 中斷')}</span>
         </>
       )}
     </div>
@@ -185,6 +222,25 @@ function ComposerCard() {
     if (handlePermissionShortcut(native) || handleDrawerKeydown(native)) {
       ev.stopPropagation()
       return
+    }
+
+    const mention = getState().mention
+    if (mention?.key === key && mention.items.length > 0) {
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        consume()
+        moveMention(ev.key === 'ArrowDown' ? 1 : -1)
+        return
+      }
+      if ((ev.key === 'Enter' && !ev.shiftKey) || (ev.key === 'Tab' && !ev.shiftKey)) {
+        consume()
+        applyMention(mention.items[mention.index])
+        return
+      }
+      if (ev.key === 'Escape') {
+        consume()
+        closeMention()
+        return
+      }
     }
 
     if (slashItems.length > 0) {
@@ -259,9 +315,9 @@ function ComposerCard() {
 
   const placeholder = installed
     ? c.running
-      ? 'AI 回覆中… 輸入的訊息會排隊，回覆結束後一起送出（↑ 取回編輯 · Esc 中斷）'
-      : '輸入訊息，或輸入 / 執行指令與 Skill（如 /model、/mode、/effort、/connect、/compact）…'
-    : `尚未安裝 ${providerName(c.provider)}，目前僅供瀏覽歷史紀錄`
+      ? t('AI 回覆中… 輸入的訊息會排隊，回覆結束後一起送出（↑ 取回編輯 · Esc 中斷）')
+      : t('輸入訊息；/ 執行指令與 Skill、@ 提及檔案、可貼上圖片…')
+    : t('尚未安裝 {0}，目前僅供瀏覽歷史紀錄', providerName(c.provider))
 
   return (
     <div
@@ -274,6 +330,7 @@ function ComposerCard() {
         inputRef.current?.focus()
       }}
     >
+      <AttachmentStrip c={c} />
       <textarea
         id="composer-input"
         ref={inputRef}
@@ -283,29 +340,55 @@ function ComposerCard() {
         value={c.draft}
         onChange={(ev) => {
           setDraft(key, ev.target.value)
+          updateMention(key, ev.target.value, ev.target.selectionStart ?? ev.target.value.length)
           if (getState().drawer && ev.target.value.trim() !== '') closeDrawer()
         }}
         onKeyDown={onKeyDown}
+        onBlur={closeMention}
+        onPaste={(ev) => {
+          const files = Array.from(ev.clipboardData.files)
+          if (!files.some((f) => f.type.startsWith('image/'))) return
+          // 只有圖片時不要把檔名貼成文字
+          if (!ev.clipboardData.getData('text/plain')) ev.preventDefault()
+          void addImageFiles(key, files)
+        }}
       />
       <div className="composer-footer">
         <div className="composer-selects">
           <ComposerOptions c={c} />
         </div>
         <div className="composer-btns">
-          <button id="btn-stop" className="btn stop-btn" hidden={!c.running} title="停止生成 (Esc)" onClick={() => void stopChat(key)}>
-            ■ 停止
+          <button id="btn-stop" className="btn stop-btn" hidden={!c.running} title={t('停止生成 (Esc)')} onClick={() => void stopChat(key)}>
+            {t('■ 停止')}
           </button>
           <button
             id="btn-send"
             className="btn primary send-btn"
             disabled={!installed}
-            title={c.running ? '排隊：目前回覆結束後一起送出 (Enter)' : '送出 (Enter)'}
+            title={c.running ? t('排隊：目前回覆結束後一起送出 (Enter)') : t('送出 (Enter)')}
             onClick={() => void sendCurrentPrompt()}
           >
-            {c.running ? '排隊 ↵' : '送出 ↵'}
+            {c.running ? t('排隊 ↵') : t('送出 ↵')}
           </button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** 輸入框上方的圖片縮圖，點 × 移除。 */
+function AttachmentStrip({ c }: { c: ChatViewState }) {
+  if (c.attachments.length === 0) return null
+  return (
+    <div id="attachments" className="attachments">
+      {c.attachments.map((url, idx) => (
+        <div key={idx} className="attach-thumb">
+          <img src={url} alt={t('圖片 {0}', idx + 1)} />
+          <button type="button" className="attach-x" title={t('移除圖片')} onClick={() => removeAttachment(c.key, idx)}>
+            ×
+          </button>
+        </div>
+      ))}
     </div>
   )
 }
@@ -329,11 +412,11 @@ function ComposerOptions({ c }: { c: ChatViewState }) {
     <>
       <select
         id="sel-model"
-        title="模型（也可用 /model 切換）"
+        title={t('模型（也可用 /model 切換）')}
         value={c.model}
         onChange={(ev) => setChatOption(c.key, 'model', ev.target.value)}
       >
-        <option value="">{cap?.defaultModel ? `預設 (${cap.defaultModel})` : '模型：CLI 預設'}</option>
+        <option value="">{cap?.defaultModel ? t('預設 ({0})', cap.defaultModel) : t('模型：CLI 預設')}</option>
         {hasCustomModel && <option value={c.model}>{c.model}</option>}
         {models.map((m) => (
           <option key={m.id} value={m.id}>
@@ -343,15 +426,15 @@ function ComposerOptions({ c }: { c: ChatViewState }) {
       </select>
       <select
         id="sel-effort"
-        title="思考強度（也可用 /effort 切換）"
+        title={t('思考強度（也可用 /effort 切換）')}
         hidden={orch || efforts.length === 0}
         value={efforts.includes(c.effort) ? c.effort : ''}
         onChange={(ev) => setChatOption(c.key, 'effort', ev.target.value)}
       >
-        <option value="">{defEffort ? `思考：預設 (${defEffort})` : '思考：預設'}</option>
+        <option value="">{defEffort ? t('思考：預設 ({0})', defEffort) : t('思考：預設')}</option>
         {efforts.map((e) => (
           <option key={e} value={e}>
-            思考：{e}
+            {t('思考：')}{e}
           </option>
         ))}
       </select>
@@ -360,7 +443,7 @@ function ComposerOptions({ c }: { c: ChatViewState }) {
         type="button"
         className={`orch-pill${orchOpen ? ' open' : ''}`}
         hidden={!orchSel}
-        title={orchSel ? `${formatOrchSummary(cap, orchSel, false)}（點擊調整）` : undefined}
+        title={orchSel ? t('{0}（點擊調整）', formatOrchSummary(cap, orchSel, false)) : undefined}
         onClick={() => (orchOpen ? closeDrawer() : openOrchDrawer(c))}
       >
         {orchSel ? formatOrchSummary(cap, orchSel, true) : ''}
@@ -368,7 +451,7 @@ function ComposerOptions({ c }: { c: ChatViewState }) {
       <span
         id="mode-pill"
         className={`mode-pill${drawerId === 'mode' ? ' open' : ''}`}
-        title="點擊切換模式，或按 Shift+Tab 循環切換"
+        title={t('點擊切換模式，或按 Shift+Tab 循環切換')}
         data-mode-kind={modeKind(mode)}
         onClick={() => (drawerId === 'mode' ? closeDrawer() : void openModeDrawer(c))}
       >

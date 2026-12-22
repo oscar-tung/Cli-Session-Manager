@@ -162,7 +162,9 @@ export async function deleteClaudeSession(id: string): Promise<void> {
   throw new Error('Session file not found')
 }
 
-export async function loadClaudeTranscript(id: string): Promise<{ messages: ChatMessage[]; cwd?: string }> {
+export async function loadClaudeTranscript(
+  id: string
+): Promise<{ messages: ChatMessage[]; cwd?: string }> {
   let dirs: string[]
   try {
     dirs = await fs.readdir(ROOT)
@@ -200,6 +202,21 @@ export async function loadClaudeTranscript(id: string): Promise<{ messages: Chat
     if (!cwd && typeof o.cwd === 'string') cwd = o.cwd
     if (o.isSidechain || o.isMeta) continue
 
+    // CLI 本機執行的指令（/usage、/context…）的輸出
+    if (o.type === 'system' && o.subtype === 'local_command' && typeof o.content === 'string') {
+      const out = o.content.match(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/)?.[1]?.trim()
+      if (out) {
+        messages.push({
+          id: o.uuid || `l-${messages.length}`,
+          role: 'assistant',
+          text: out,
+          timestamp: o.timestamp ? new Date(o.timestamp).getTime() : undefined,
+          tools: []
+        })
+      }
+      continue
+    }
+
     if (o.type === 'user' && o.message?.role === 'user') {
       const content = o.message.content
       // 略過純 tool_result 的使用者回合（改為把對應的工具呼叫標記為完成）
@@ -210,11 +227,13 @@ export async function loadClaudeTranscript(id: string): Promise<{ messages: Chat
         continue
       }
       const txt = extractClaudeUserText(content)
-      if (!txt) continue
+      const imageCount = Array.isArray(content) ? content.filter((p: any) => p?.type === 'image').length : 0
+      if (!txt && !imageCount) continue
       messages.push({
         id: o.uuid || `u-${messages.length}`,
         role: 'user',
-        text: txt,
+        text: txt ?? '',
+        imageCount: imageCount || undefined,
         timestamp: o.timestamp ? new Date(o.timestamp).getTime() : undefined
       })
     } else if (o.type === 'assistant' && o.message?.role === 'assistant') {

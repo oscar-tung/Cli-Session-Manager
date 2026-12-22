@@ -1,3 +1,4 @@
+import { ALL_PROVIDERS } from '../../../shared/providers'
 import type { OrchestratorSelection, ProviderId, SessionInfo } from '../../../shared/types'
 import { api } from '../lib/api'
 import { focusComposer } from '../lib/composer'
@@ -15,6 +16,7 @@ import {
   type ChatViewState
 } from '../store'
 import { ensureCapabilities } from './capabilities'
+import { t } from '../../../shared/i18n'
 
 export function createChatState(
   key: string,
@@ -42,7 +44,9 @@ export function createChatState(
     running: false,
     attention: false,
     queued: '',
+    queuedImages: [],
     draft: '',
+    attachments: [],
     skills: [],
     skillsLoaded: false,
     model: localStorage.getItem(`opt:model:${p}`) || '',
@@ -74,9 +78,17 @@ export async function ensureSkillsLoaded(key: string): Promise<void> {
 export async function showChat(key: string | null): Promise<void> {
   mutate((s) => {
     s.activeKey = key
-    s.activeKeyByProvider[s.provider] = key
+    s.activeKeyByProvider[s.view] = key
+    s.mention = null
     const c = key ? s.chats[key] : undefined
-    if (c) c.attention = false
+    if (c) {
+      c.attention = false
+      // 新對話預設沿用最後使用的 CLI
+      if (s.provider !== c.provider) {
+        s.provider = c.provider
+        localStorage.setItem('provider', c.provider)
+      }
+    }
   })
   closeDrawer()
   hideSlashMenu()
@@ -130,8 +142,7 @@ export function openSession(sess: SessionInfo): void {
   void showChat(key)
 }
 
-export function startNewSession(cwd: string, rememberLast: boolean): void {
-  const p = getState().provider
+export function startNewSession(cwd: string, rememberLast: boolean, p: ProviderId = getState().provider): void {
   if (rememberLast) localStorage.setItem(`lastCwd:${p}`, cwd)
   const id = crypto.randomUUID()
   const key = p === 'claude' ? id : `new-${id}`
@@ -139,7 +150,7 @@ export function startNewSession(cwd: string, rememberLast: boolean): void {
     s.chats[key] = createChatState(key, p, {
       newSessionId: p === 'claude' ? id : undefined,
       cwd,
-      title: '新對話',
+      title: t('新對話'),
       loaded: true
     })
   })
@@ -149,19 +160,31 @@ export function startNewSession(cwd: string, rememberLast: boolean): void {
 /** 開啟「新 session」對話框。 */
 export function newSession(): void {
   const s = getState()
-  if (!isInstalled(s, s.provider)) return
+  if (!ALL_PROVIDERS.some((p) => isInstalled(s, p))) return
   mutate((d) => {
+    // 單一 CLI 檢視時新對話就用那個 CLI
+    if (d.view !== 'all') d.provider = d.view
     d.modal = { type: 'new' }
+  })
+}
+
+/** 新 session 對話框中切換要使用的 CLI。 */
+export function setNewSessionProvider(p: ProviderId): void {
+  localStorage.setItem('provider', p)
+  mutate((s) => {
+    s.provider = p
   })
 }
 
 /** 把排隊中的文字移回輸入框，放在已輸入內容的上方，以便編輯。 */
 export function restoreQueuedToComposer(key: string): boolean {
   const c = getChat(key)
-  if (!c?.queued) return false
+  if (!c?.queued && !c?.queuedImages.length) return false
   updateChat(key, (d) => {
-    d.draft = d.draft.trim() ? `${d.queued}\n${d.draft}` : d.queued
+    if (d.queued) d.draft = d.draft.trim() ? `${d.queued}\n${d.draft}` : d.queued
+    d.attachments = [...d.queuedImages, ...d.attachments]
     d.queued = ''
+    d.queuedImages = []
   })
   if (getState().activeKey === key) focusComposer(true)
   return true
@@ -186,7 +209,7 @@ export async function discardPendingChat(key: string): Promise<void> {
     delete s.chats[key]
     if (s.activeKey === key) {
       s.activeKey = null
-      s.activeKeyByProvider[s.provider] = null
+      s.activeKeyByProvider[s.view] = null
     }
   })
 }
@@ -199,6 +222,7 @@ export function forgetChat(sess: SessionInfo): void {
     delete s.alias[sess.id]
     if (s.activeKey === key) s.activeKey = null
     if (s.activeKeyByProvider[sess.provider] === key) s.activeKeyByProvider[sess.provider] = null
+    if (s.activeKeyByProvider.all === key) s.activeKeyByProvider.all = null
   })
 }
 
@@ -220,7 +244,7 @@ export function cycleChatMode(key: string): void {
   const idx = modes.findIndex((m) => m.id === cur)
   const next = modes[(idx >= 0 ? idx + 1 : 0) % modes.length]
   setChatOption(key, 'mode', next.id)
-  showToast(`模式已切換：${next.id}${next.description ? `（${next.description}）` : ''}`)
+  showToast(t('模式已切換：{0}{1}', next.id, next.description ? `（${next.description}）` : ''))
 }
 
 export function replyPermission(key: string, optionId: string): void {

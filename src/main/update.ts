@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { UpdateInfo, UpdateMethod } from '../shared/types'
 import { launchInSystemTerminal, shQuote } from './terminal'
+import { t } from '../shared/i18n'
 
 const REPO = 'oscar-tung/Cli-Session-Manager'
 const LINUX_INSTALL = `curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-linux.sh | sh`
@@ -116,12 +117,12 @@ function windowsScript(command: string, latest: string): string {
 /** macOS（Homebrew）/ Linux（安裝腳本）更新腳本，成功時開啟新版，失敗時停住讓使用者看錯誤。 */
 function posixScript(method: UpdateMethod, latest: string): string {
   const wait = `while kill -0 ${process.pid} 2>/dev/null; do sleep 0.5; done`
-  const fail = `echo; echo "更新失敗：請查看上方訊息。"; printf "按 Enter 關閉..."; read _; exit 1`
+  const fail = t('echo; echo "更新失敗：請查看上方訊息。"; printf "按 Enter 關閉..."; read _; exit 1')
   if (method === 'brew') {
     // execPath：<App>.app/Contents/MacOS/<執行檔>
     const appPath = process.execPath.replace(/\/Contents\/MacOS\/[^/]+$/, '')
     return [
-      'echo "等待 CLI Session Manager 關閉..."',
+      t('echo "等待 CLI Session Manager 關閉..."'),
       wait,
       `brew upgrade --cask cli-session-manager || { ${fail}; }`,
       `v=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" ${shQuote(appPath)}/Contents/Info.plist 2>/dev/null)`,
@@ -133,7 +134,7 @@ function posixScript(method: UpdateMethod, latest: string): string {
   const bin = process.env.APPIMAGE ?? ''
   const url = `https://raw.githubusercontent.com/${REPO}/main/scripts/install-linux.sh`
   return [
-    'echo "等待 CLI Session Manager 關閉..."',
+    t('echo "等待 CLI Session Manager 關閉..."'),
     wait,
     // 先下載再執行，避免 curl 失敗時 `curl | sh` 仍回傳成功
     `tmp=$(mktemp) && curl -fsSL ${url} -o "$tmp" && sh "$tmp" --version v${latest} || { ${fail}; }`,

@@ -4,6 +4,7 @@
  *  - 哪些指令在選取或不帶參數輸入時立即執行，
  *  - 輸入時接受的別名（renderer/src/actions/send.ts）。
  */
+/** 清單在模組載入時建立，文字保留中文原文；顯示前用 `t()` 翻譯（見 main/skills.ts）。 */
 export interface UniversalCommand {
   name: string
   /** 同一指令可輸入的其他名稱，例如 `/cost` 等同 `/usage`。不顯示在選單中。 */

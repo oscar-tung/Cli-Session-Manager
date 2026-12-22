@@ -28,6 +28,7 @@ import {
   stepOrchField
 } from './drawer'
 import { sendCurrentPrompt, visibleSlashItems } from './send'
+import { t } from '../../../shared/i18n'
 
 /** 面板中的 Esc：動作選擇器回到清單，其他情況直接關閉。 */
 export function cancelDrawer(c: ChatViewState): void {
@@ -59,18 +60,18 @@ export async function chooseDrawerChoice(c: ChatViewState, idx: number): Promise
       }
       setChatOption(c.key, 'model', val)
       closeDrawer()
-      showToast(`已切換模型：${modelLabel(c, val)}`)
+      showToast(t('已切換模型：{0}', modelLabel(c, val)))
       return
     }
     case 'mode':
       setChatOption(c.key, 'mode', val)
       closeDrawer()
-      showToast(`已切換模式：${val}`)
+      showToast(t('已切換模式：{0}', val))
       return
     case 'effort':
       setChatOption(c.key, 'effort', val)
       closeDrawer()
-      showToast(`已切換思考強度：${val || '預設'}`)
+      showToast(t('已切換思考強度：{0}', val || t('預設')))
       return
     case 'mcp-server': {
       const server = d.servers?.find((s) => s.name === val)
@@ -115,7 +116,7 @@ export async function handleDrawerAction(actId: string): Promise<void> {
     case 'copy':
       if (d.copyText) {
         api.copyText(d.copyText)
-        showToast('已複製到剪貼簿')
+        showToast(t('已複製到剪貼簿'))
       }
       return
     case 'orch-save':
@@ -142,7 +143,7 @@ export async function handleDrawerAction(actId: string): Promise<void> {
     case 'open-terminal':
       closeDrawer()
       await api.openInTerminal(c.provider, c.sessionId, c.cwd)
-      showToast(`已在系統終端機開啟 ${providerName(c.provider)}`)
+      showToast(t('已在系統終端機開啟 {0}', providerName(c.provider)))
       return
     case 'auth-refresh':
       await ensureCapabilities(c.provider, true, c.cwd)
@@ -161,11 +162,11 @@ export async function handleDrawerAction(actId: string): Promise<void> {
     case 'login-terminal':
       if (d.id === 'login-running') await api.cancelCliLogin(c.provider)
       await api.openAuthTerminal(c.provider, 'login', [], c.cwd)
-      showToast(`已在系統終端機開啟 ${providerName(c.provider)} 登入`)
+      showToast(t('已在系統終端機開啟 {0} 登入', providerName(c.provider)))
       return
     case 'logout-terminal':
       await api.openAuthTerminal(c.provider, 'logout', [], c.cwd)
-      showToast(`已在系統終端機開啟 ${providerName(c.provider)} 登出`)
+      showToast(t('已在系統終端機開啟 {0} 登出', providerName(c.provider)))
       return
     case 'auth-logout':
       return runLogoutFlow(c)

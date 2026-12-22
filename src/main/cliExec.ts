@@ -5,6 +5,7 @@ import type { McpRunResult, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
 import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
+import { t } from '../shared/i18n'
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
 
@@ -17,7 +18,7 @@ export async function execCliCapture(
 ): Promise<McpRunResult> {
   const env = await getShellEnv()
   const resolved = resolveCliBinary(provider, env)
-  if (!resolved) return { code: 127, output: `找不到 ${provider} CLI，請先安裝。` }
+  if (!resolved) return { code: 127, output: t('找不到 {0} CLI，請先安裝。', provider) }
   const dir = cwd && existsSync(cwd) ? cwd : homedir()
 
   return new Promise((resolve) => {
@@ -37,7 +38,7 @@ export async function execCliCapture(
     }
     const timer = setTimeout(() => {
       void killTree(child)
-      out += '\n（逾時）'
+      out += t('\n（逾時）')
       finish(124)
     }, timeoutMs)
     child.stdout?.setEncoding('utf8')

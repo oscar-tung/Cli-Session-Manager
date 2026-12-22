@@ -1,4 +1,5 @@
 import { Marked } from 'marked'
+import { t } from '../../../shared/i18n'
 
 export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
@@ -18,9 +19,9 @@ const md = new Marked({
     },
     code({ text, lang }) {
       const language = (lang || '').trim().split(/\s+/)[0] || 'text'
-      return `<div class="code-block"><div class="code-head"><span>${esc(language)}</span><button class="copy-code-btn" type="button">複製</button></div><pre><code>${esc(
+      return t('<div class="code-block"><div class="code-head"><span>{0}</span><button class="copy-code-btn" type="button">複製</button></div><pre><code>{1}</code></pre></div>', esc(language), esc(
         text
-      )}</code></pre></div>`
+      ))
     }
   }
 })

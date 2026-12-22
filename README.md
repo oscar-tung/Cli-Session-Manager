@@ -15,26 +15,33 @@
 
 像 Claude Desktop 一樣，用滑鼠瀏覽、切換、搜尋、清理與接續多個 AI CLI 的對話紀錄。本程式在背景直接呼叫你本機已安裝的官方 CLI，提供一致的原生對話介面與互動選單。
 
+![CLI Session Manager 主畫面](docs/images/screenshot-chat.png)
+
 ## 支援的 CLI
 
 | CLI | Session 來源 | 繼續對話指令 |
 |---|---|---|
 | **Claude Code** | `~/.claude/projects/*/*.jsonl` | `claude --resume <id>` |
 | **Antigravity (`agy`)** | `agy conversations list`（對話走 `agy acp`） | `agy --conversation <id>` |
-| **Codex CLI** | `~/.codex/sessions/**/rollout-*.jsonl` | `codex resume <id>` |
+| **Codex CLI** | `~/.codex/sessions/**/rollout-*.jsonl`（對話走 `codex app-server`） | `codex resume <id>` |
 | **OpenCode (`opencode`)** | `~/.local/share/opencode/opencode.db`（對話走 `opencode acp`） | `opencode -s <id>` |
 
 ## 主要功能
 
-- **單一展開式 AI 切換器**：將多個 AI 收合為側欄單一區塊，點擊展開切換（Claude Code / Antigravity / Codex / OpenCode），窄視窗縮放不擠壓破版，並顯示安裝狀態與版本。
+- **所有 CLI 的對話在同一個清單**：預設「全部 CLI」檢視，依專案或時間分組，每筆以顏色標示是哪個 CLI；也可以切換成只看單一 CLI。新 session 可選擇要用哪個 CLI。
+- **終端機裡的舊對話也能接續**：直接讀取各 CLI 存在本機的 session，不只是在本程式開過的對話。
 - **多 Session 並存**：同時開啟多個對話並在背景執行，切換 AI 與對話不中斷。
 - **連續下指令**：AI 回覆中仍可繼續輸入，訊息會排隊並在回覆完成後自動送出（比照 Claude Code CLI）；`Esc` 中斷時排隊內容會退回輸入框。
-- **互動式工具權限確認卡片**：支援允許一次 / 總是允許 / 拒絕（快捷鍵 `Y` / `Enter` 允許、`N` / `Esc` 拒絕），透過 `agy acp`、`opencode acp` 與 Claude 雙向 `stream-json` 控制協議處理授權，不因需要確認權限而中斷。
+- **互動式工具權限確認卡片**：四種 CLI 都支援允許一次 / 總是允許 / 拒絕（快捷鍵 `Y` / `Enter` 允許、`N` / `Esc` 拒絕），不因需要確認權限而中斷。背景對話在等你確認時，側欄會閃爍並標示「等待確認」。
+- **圖片輸入**：在輸入框貼上截圖，或把圖片拖進對話，就會附加到訊息中。
+- **`@` 提及檔案**：輸入 `@` 會列出專案裡的檔案，選取後插入路徑。
 - **動態模型與思考強度**：自動讀取各帳號實際可用模型，支援 Antigravity **Orchestrator（Planner + Executor 雙模型與各自思考強度）**。
-- **原生 `/` 指令與 Skills**：支援 `/model`、`/mode`、`/effort`、`/mcp`（清單、狀態檢查、驗證、啟用/停用與移除）以及自訂 Skills。
+- **完整的 `/` 指令**：各 CLI 自己的指令直接交給 CLI 執行，結果與在終端機輸入相同；Codex 的 `/compact`、`/review`、`/init`、`/diff` 也能用。`/model`、`/mode`、`/effort`、`/mcp` 等有圖形介面，`/usage` 以用量條顯示額度，Claude 的 `/context` 以長條圖顯示 context 佔用。另支援自訂 Skills。
 - **未安裝偵測**：未安裝的 CLI 會顯示安裝提示與一鍵複製指令，不會報錯。
 - **內建深色主題對話框與彈性清理**：提供「專案 / 時間」檢視切換、即時搜尋、釘選置頂、改名、手動多選及 7 天 / 30 天快速清理（自動保護已釘選項目），並使用一致的深色主題確認框。
 - **便利操作與通知**：支援拖曳檔案自動帶入路徑、點擊網址直接開啟、在系統原生終端機開啟接續對話，以及跨平台桌面通知。
+- **繁體中文 / English 介面**：依系統語言自動選擇，側欄右上角可切換。
+- **更新提示**：啟動時檢查新版本；透過 Scoop、Homebrew 或 Linux 安裝腳本安裝時可一鍵更新，完成後自動重新開啟。
 
 ## 安裝 / 更新 / 解除安裝
 

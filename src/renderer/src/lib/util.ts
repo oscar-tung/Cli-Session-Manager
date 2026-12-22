@@ -1,6 +1,7 @@
 import { buildResumeCommandLine } from '../../../shared/providers'
 import type { ModelOption, OrchestratorSelection, ProviderCapabilities, SessionInfo } from '../../../shared/types'
 import { api } from './api'
+import { locale, t } from '../../../shared/i18n'
 
 // ---------------------------------------------------------------- 路徑
 export function basename(p: string): string {
@@ -31,9 +32,9 @@ export function projectRoot(cwd: string): string {
   return m && m[1] ? normalizePath(m[1]) : normalizePath(cwd)
 }
 export function projectLabel(cwd?: string): string {
-  if (!cwd || isScratch(cwd)) return '無資料夾 / 暫存'
+  if (!cwd || isScratch(cwd)) return t('無資料夾 / 暫存')
   const root = projectRoot(cwd)
-  return isHomeDir(root) ? '~ (家目錄)' : basename(root)
+  return isHomeDir(root) ? t('~ (家目錄)') : basename(root)
 }
 export function quotePath(p: string): string {
   if (api.platform === 'win32') {
@@ -50,11 +51,11 @@ export function resumeCommand(s: SessionInfo): string {
 // ---------------------------------------------------------------- 格式化
 export function relTime(ms: number): string {
   const s = (Date.now() - ms) / 1000
-  if (s < 60) return '剛剛'
-  if (s < 3600) return `${Math.floor(s / 60)} 分鐘前`
-  if (s < 86400) return `${Math.floor(s / 3600)} 小時前`
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)} 天前`
-  return new Date(ms).toLocaleDateString('zh-TW')
+  if (s < 60) return t('剛剛')
+  if (s < 3600) return t('{0} 分鐘前', Math.floor(s / 60))
+  if (s < 86400) return t('{0} 小時前', Math.floor(s / 3600))
+  if (s < 86400 * 7) return t('{0} 天前', Math.floor(s / 86400))
+  return new Date(ms).toLocaleDateString(locale())
 }
 export function fmtSize(b?: number): string {
   if (b === undefined) return ''
@@ -67,11 +68,11 @@ export function dateBucket(ms: number): string {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const diff = (today.getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86400000
-  if (diff <= 0) return '今天'
-  if (diff === 1) return '昨天'
-  if (diff < 7) return '過去 7 天'
-  if (diff < 30) return '過去 30 天'
-  return '更早'
+  if (diff <= 0) return t('今天')
+  if (diff === 1) return t('昨天')
+  if (diff < 7) return t('過去 7 天')
+  if (diff < 30) return t('過去 30 天')
+  return t('更早')
 }
 /** 分割命令列風格的參數字串，支援單引號與雙引號。 */
 export function splitArgs(s: string): string[] {
@@ -83,7 +84,7 @@ export function splitArgs(s: string): string[] {
 }
 /** 執行模式的視覺分類，用來決定模式標籤的顏色。 */
 export function modeKind(mode: string): 'plan' | 'accept' | 'auto' | 'bypass' | 'default' {
-  if (mode === 'plan') return 'plan'
+  if (mode === 'plan' || mode === 'read-only') return 'plan'
   if (mode === 'acceptEdits' || mode === 'accept-edits') return 'accept'
   if (mode === 'auto' || mode === 'full-auto' || mode === 'build') return 'auto'
   if (mode === 'bypassPermissions' || mode === 'bypass') return 'bypass'

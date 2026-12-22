@@ -10,11 +10,12 @@ import {
   exitSelectMode,
   openRenameModal,
   refresh,
-  selectProvider,
+  selectView,
   toggleGroup,
   togglePin,
   toggleSelected
 } from '../actions/sessions'
+import { switchLanguage } from '../actions/lang'
 import { openUpdateModal } from '../actions/update'
 import { api } from '../lib/api'
 import {
@@ -37,10 +38,13 @@ import {
   mutate,
   setStatus,
   useStore,
+  viewSessions,
   visibleSessions,
-  type ChatViewState
+  type ChatViewState,
+  type ListView
 } from '../store'
 import { CloseIcon, StopIcon, TrashIcon } from './icons'
+import { getLang, t } from '../../../shared/i18n'
 
 export function Sidebar() {
   return (
@@ -60,17 +64,20 @@ export function Sidebar() {
 function versionText(p: ProviderId): string {
   const st = getState().cliStatuses[p]
   if (!st) return ''
-  if (!st.installed) return '未安裝'
-  return st.version ? st.version.split(/\s+/)[0] : '已安裝'
+  if (!st.installed) return t('未安裝')
+  return st.version ? st.version.split(/\s+/)[0] : t('已安裝')
 }
 
+const VIEWS: readonly ListView[] = ['all', ...ALL_PROVIDERS]
+const viewName = (v: ListView) => (v === 'all' ? t('全部 CLI') : providerName(v))
+
 function ProviderSwitcher() {
-  const provider = useStore((s) => s.provider)
+  const view = useStore((s) => s.view)
   const open = useStore((s) => s.providerMenuOpen)
   const statuses = useStore((s) => s.cliStatuses)
   const rootRef = useRef<HTMLDivElement>(null)
-  const st = statuses[provider]
-  const name = providerName(provider)
+  const st = view === 'all' ? undefined : statuses[view]
+  const name = viewName(view)
 
   useEffect(() => {
     if (!open) return
@@ -95,19 +102,19 @@ function ProviderSwitcher() {
         aria-haspopup="listbox"
         aria-expanded={open}
         title={
-          st ? (st.installed ? `${name} (${st.version || '已安裝'}) — 點擊切換 AI` : `${name}（未安裝）— 點擊切換 AI`) : '點擊切換 AI'
+          st ? (st.installed ? t('{0} ({1}) — 點擊切換 AI', name, st.version || t('已安裝')) : t('{0}（未安裝）— 點擊切換 AI', name)) : t('{0} — 點擊切換 AI', name)
         }
         onClick={(ev) => {
           ev.stopPropagation()
           setOpen(!open)
         }}
       >
-        <span className="ps-dot" id="ps-dot" data-provider={provider}></span>
+        <span className="ps-dot" id="ps-dot" data-provider={view}></span>
         <span className="ps-label" id="ps-label">
           {name}
         </span>
         <span className={`ps-meta${st && !st.installed ? ' uninstalled' : ''}`} id="ps-meta">
-          {st && !st.installed ? '未安裝' : st?.version ? st.version.split(/\s+/)[0] : ''}
+          {st && !st.installed ? t('未安裝') : st?.version ? st.version.split(/\s+/)[0] : ''}
         </span>
         <span className="ps-chevron" aria-hidden="true">
           ▾
@@ -115,20 +122,20 @@ function ProviderSwitcher() {
       </button>
       <div className="ps-menu" id="ps-menu" role="listbox" hidden={!open}>
         {open &&
-          ALL_PROVIDERS.map((p) => (
+          VIEWS.map((p) => (
             <button
               key={p}
               type="button"
-              className={`ps-option${p === provider ? ' active' : ''}${statuses[p] && !statuses[p]!.installed ? ' uninstalled' : ''}`}
+              className={`ps-option${p === view ? ' active' : ''}${p !== 'all' && statuses[p] && !statuses[p]!.installed ? ' uninstalled' : ''}`}
               data-provider={p}
               role="option"
-              aria-selected={p === provider}
-              onClick={() => selectProvider(p)}
+              aria-selected={p === view}
+              onClick={() => selectView(p)}
             >
               <span className="ps-dot" data-provider={p}></span>
-              <span className="ps-opt-name">{providerName(p)}</span>
-              <span className="ps-opt-status">{versionText(p)}</span>
-              <span className="ps-check">{p === provider ? '✓' : ''}</span>
+              <span className="ps-opt-name">{viewName(p)}</span>
+              <span className="ps-opt-status">{p === 'all' ? '' : versionText(p)}</span>
+              <span className="ps-check">{p === view ? '✓' : ''}</span>
             </button>
           ))}
       </div>
@@ -138,8 +145,8 @@ function ProviderSwitcher() {
 
 // ---------------------------------------------------------------- 工具列 / 搜尋 / 批次操作列
 function Toolbar() {
-  const provider = useStore((s) => s.provider)
-  const installed = useStore((s) => isInstalled(s, s.provider))
+  const view = useStore((s) => s.view)
+  const installed = useStore((s) => (s.view === 'all' ? ALL_PROVIDERS.some((p) => isInstalled(s, p)) : isInstalled(s, s.view)))
   const notifyEnabled = useStore((s) => s.notifyEnabled)
   return (
     <div className="toolbar">
@@ -147,15 +154,15 @@ function Toolbar() {
         id="btn-new"
         className="btn primary"
         disabled={!installed}
-        title={installed ? '開新 session (Ctrl+N)' : `尚未安裝 ${providerName(provider)}`}
+        title={installed ? t('開新 session (Ctrl+N)') : view === 'all' ? t('尚未安裝任何 CLI') : t('尚未安裝 {0}', providerName(view))}
         onClick={newSession}
       >
-        ＋ 新 session
+        {t('＋ 新 session')}
       </button>
       <button
         id="btn-clean"
         className="btn icon"
-        title="批次刪除 / 快速清理"
+        title={t('批次刪除 / 快速清理')}
         onClick={() =>
           mutate((s) => {
             s.modal = { type: 'clean' }
@@ -167,14 +174,14 @@ function Toolbar() {
       <button
         id="btn-notify"
         className={`btn icon${notifyEnabled ? '' : ' muted'}`}
-        title={notifyEnabled ? '桌面通知：開啟（點一下靜音）' : '桌面通知：已靜音（點一下開啟）'}
+        title={notifyEnabled ? t('桌面通知：開啟（點一下靜音）') : t('桌面通知：已靜音（點一下開啟）')}
         onClick={() => {
           const next = !notifyEnabled
           localStorage.setItem('notifyEnabled', next ? '1' : '0')
           mutate((s) => {
             s.notifyEnabled = next
           })
-          setStatus(next ? '已開啟桌面通知' : '已靜音桌面通知')
+          setStatus(next ? t('已開啟桌面通知') : t('已靜音桌面通知'))
         }}
       >
         🔔
@@ -182,13 +189,21 @@ function Toolbar() {
       <button
         id="btn-refresh"
         className="btn icon"
-        title="重新整理與重新檢測 CLI"
+        title={t('重新整理與重新檢測 CLI')}
         onClick={async () => {
           await detectClis(true)
           await refresh()
         }}
       >
         ⟳
+      </button>
+      <button
+        id="btn-lang"
+        className="btn icon lang-btn"
+        title={getLang() === 'en' ? '介面語言：切換成繁體中文' : 'Language: switch to English'}
+        onClick={() => void switchLanguage()}
+      >
+        {getLang() === 'en' ? '中' : 'EN'}
       </button>
     </div>
   )
@@ -202,7 +217,7 @@ function SearchRow() {
       <input
         id="search"
         type="search"
-        placeholder="搜尋標題、目錄或 ID…"
+        placeholder={t('搜尋標題、目錄或 ID…')}
         value={filter}
         onChange={(ev) =>
           mutate((s) => {
@@ -210,8 +225,8 @@ function SearchRow() {
           })
         }
       />
-      <div className="view-switch" id="view-switch" title="切換分組方式">
-        {(['project', 'time'] as const).map((mode) => (
+      <div className="view-switch" id="view-switch" title={t('切換分組方式')}>
+        {(['time', 'project'] as const).map((mode) => (
           <button
             key={mode}
             data-mode={mode}
@@ -223,7 +238,7 @@ function SearchRow() {
               })
             }}
           >
-            {mode === 'project' ? '專案' : '時間'}
+            {mode === 'project' ? t('專案') : t('時間')}
           </button>
         ))}
       </div>
@@ -236,7 +251,7 @@ function BatchBar() {
   const count = useStore((s) => s.selectedIds.length)
   return (
     <div id="batch-bar" hidden={!selectMode}>
-      <span id="batch-count">已選 {count} 個</span>
+      <span id="batch-count">{t('已選 ')}{count}{t(' 個')}</span>
       <button
         id="btn-select-all"
         className="btn sm"
@@ -248,7 +263,7 @@ function BatchBar() {
           })
         }}
       >
-        全選
+        {t('全選')}
       </button>
       <button
         id="btn-batch-delete"
@@ -256,14 +271,14 @@ function BatchBar() {
         disabled={count === 0}
         onClick={() => {
           const s = getState()
-          const targets = s.sessions[s.provider].filter((x) => s.selectedIds.includes(x.id))
-          void batchDeleteSessions(targets, '手動勾選的 session')
+          const targets = viewSessions(s).filter((x) => s.selectedIds.includes(x.id))
+          void batchDeleteSessions(targets, t('手動勾選的 session'))
         }}
       >
-        刪除
+        {t('刪除')}
       </button>
       <button id="btn-batch-cancel" className="btn sm" onClick={exitSelectMode}>
-        取消
+        {t('取消')}
       </button>
     </div>
   )
@@ -274,10 +289,10 @@ function UpdateBanner() {
   const latest = useStore((s) => s.update?.latest)
   if (!latest) return null
   return (
-    <button id="update-banner" className="update-banner" onClick={openUpdateModal} title="查看更新內容">
+    <button id="update-banner" className="update-banner" onClick={openUpdateModal} title={t('查看更新內容')}>
       <span className="update-dot" aria-hidden="true"></span>
-      <span>有新版本 v{latest}</span>
-      <span className="update-cta">更新</span>
+      <span>{t('有新版本 v')}{latest}</span>
+      <span className="update-cta">{t('更新')}</span>
     </button>
   )
 }
@@ -299,23 +314,23 @@ interface Group {
   items: SessionInfo[]
 }
 
-function groupSessions(items: SessionInfo[], provider: ProviderId, byTime: boolean): Group[] {
+function groupSessions(items: SessionInfo[], view: ListView, byTime: boolean): Group[] {
   const groups = new Map<string, Group>()
   const add = (gk: string, label: string, title: string, s: SessionInfo) => {
-    if (!groups.has(gk)) groups.set(gk, { gid: `${provider}:${byTime ? 't' : 'p'}:${gk}`, label, title, items: [] })
+    if (!groups.has(gk)) groups.set(gk, { gid: `${view}:${byTime ? 't' : 'p'}:${gk}`, label, title, items: [] })
     groups.get(gk)!.items.push(s)
   }
-  for (const s of items) if (s.pinned) add(PINNED_GROUP, '📌 已釘選', '', s)
+  for (const s of items) if (s.pinned) add(PINNED_GROUP, t('📌 已釘選'), '', s)
   for (const s of items) {
     if (s.pinned) continue
     if (byTime) {
       const bucket = dateBucket(s.updatedAt)
       add(bucket, bucket, '', s)
     } else if (!s.cwd || isScratch(s.cwd)) {
-      add(NO_FOLDER, '無資料夾 / 暫存', '未指定資料夾、暫存工作區或未記錄目錄的對話', s)
+      add(NO_FOLDER, t('無資料夾 / 暫存'), t('未指定資料夾、暫存工作區或未記錄目錄的對話'), s)
     } else {
       const root = projectRoot(s.cwd)
-      add(api.platform === 'win32' ? root.toLowerCase() : root, isHomeDir(root) ? '~ (家目錄)' : basename(root), root, s)
+      add(api.platform === 'win32' ? root.toLowerCase() : root, isHomeDir(root) ? t('~ (家目錄)') : basename(root), root, s)
     }
   }
   // 「無資料夾」一律放最後。
@@ -329,17 +344,37 @@ function groupSessions(items: SessionInfo[], provider: ProviderId, byTime: boole
 
 /** 清單需要的各對話旗標，以字串表示，讓不相關的對話變更不會造成重繪。 */
 function chatFlags(c: ChatViewState): string {
-  return `${c.running ? 'r' : ''}${c.attention ? 'a' : ''}`
+  return `${c.running ? 'r' : ''}${c.attention ? 'a' : ''}${c.pendingPerm ? 'p' : ''}`
+}
+
+/** 依對話旗標組出清單項目的 class：執行中、需要注意、等待權限確認。 */
+function itemStateClass(flags: string): string {
+  return `${flags.includes('r') ? ' running' : ''}${flags.includes('a') ? ' attention' : ''}${flags.includes('p') ? ' waiting' : ''}`
+}
+
+/** 全部檢視時標示這個 session 屬於哪個 CLI（左側圓點留給狀態）。 */
+const CLI_SHORT: Record<ProviderId, string> = { claude: 'Claude', agy: 'Antigravity', codex: 'Codex', opencode: 'OpenCode' }
+function CliTag({ provider }: { provider: ProviderId }) {
+  return (
+    <span className="item-cli" data-provider={provider}>
+      {CLI_SHORT[provider]}
+    </span>
+  )
+}
+
+function StateBadge({ flags }: { flags: string }) {
+  if (flags.includes('p')) return <span className="state-badge waiting">{t('等待確認')}</span>
+  return null
 }
 
 function SessionList() {
-  const provider = useStore((s) => s.provider)
-  const sessions = useStore((s) => s.sessions[s.provider])
+  const view = useStore((s) => s.view)
+  const sessions = useStore((s) => s.sessions)
   const filter = useStore((s) => s.filter)
   const groupMode = useStore((s) => s.groupMode)
   const collapsed = useStore((s) => s.collapsed)
-  const loaded = useStore((s) => s.loaded[s.provider])
-  const status = useStore((s) => s.cliStatuses[s.provider])
+  const loaded = useStore((s) => (s.view === 'all' ? ALL_PROVIDERS.every((p) => s.loaded[p]) : s.loaded[s.view]))
+  const status = useStore((s) => (s.view === 'all' ? undefined : s.cliStatuses[s.view]))
   const activeKey = useStore((s) => s.activeKey)
   const selectMode = useStore((s) => s.selectMode)
   const selectedIds = useStore((s) => s.selectedIds)
@@ -349,41 +384,48 @@ function SessionList() {
     useShallow((s) => Object.fromEntries(Object.values(s.chats).map((c) => [c.key, chatFlags(c)])))
   )
   const pending = useStore(
-    useShallow((s) => Object.values(s.chats).filter((c) => c.provider === s.provider && !c.sessionId))
+    useShallow((s) => Object.values(s.chats).filter((c) => (s.view === 'all' || c.provider === s.view) && !c.sessionId))
   )
 
-  const visible = useMemo(() => visibleSessions(getState()), [sessions, filter])
+  const visible = useMemo(() => visibleSessions(getState()), [sessions, view, filter])
   const byTime = groupMode === 'time'
-  const groups = useMemo(() => groupSessions(visible, provider, byTime), [visible, provider, byTime])
+  const groups = useMemo(() => groupSessions(visible, view, byTime), [visible, view, byTime])
+  const showProvider = view === 'all'
   const notInstalled = Boolean(status && !status.installed)
 
   const empty = !notInstalled && pending.length === 0 && groups.length === 0
   return (
     <div id="list">
-      {notInstalled && <NotInstalledCard provider={provider} hint={status!.installHint} />}
+      {notInstalled && view !== 'all' && <NotInstalledCard provider={view} hint={t(status!.installHint)} />}
 
       {pending.length > 0 && (
         <div className="group">
           <div className="group-h">
-            <span className="caret">▾</span>新 session
+            <span className="caret">▾</span>{t('新 session')}
           </div>
           {pending.map((c) => (
             <div
               key={c.key}
-              className={`item pending${c.running ? ' running' : ''}${c.attention ? ' attention' : ''}${activeKey === c.key ? ' active' : ''}`}
+              className={`item pending${itemStateClass(flags[c.key] ?? '')}${activeKey === c.key ? ' active' : ''}`}
               data-key={c.key}
               data-pending="1"
               onClick={() => void showChat(c.key)}
             >
               <span className="dot"></span>
               <div className="body">
-                <div className="title">{c.title}</div>
-                <div className="meta">{c.cwd ? shortPath(c.cwd) : ''}</div>
+                <div className="title">
+                  {c.title}
+                </div>
+                <div className="meta">
+                  {showProvider && <CliTag provider={c.provider} />}
+                  <StateBadge flags={flags[c.key] ?? ''} />
+                  {c.cwd ? shortPath(c.cwd) : ''}
+                </div>
               </div>
               <div className="actions">
                 <button
                   className="stop"
-                  title="關閉新對話"
+                  title={t('關閉新對話')}
                   onClick={(ev) => {
                     ev.stopPropagation()
                     void discardPendingChat(c.key)
@@ -420,6 +462,7 @@ function SessionList() {
                 selectMode={selectMode}
                 checked={selectedIds.includes(s.id)}
                 meta={parts.join(' · ')}
+                showProvider={showProvider}
               />
             )
           })}
@@ -428,7 +471,7 @@ function SessionList() {
 
       {empty && (
         <div className="group-h" style={{ cursor: 'default' }}>
-          {loaded ? (filter ? '沒有符合的 session' : '目前沒有 session') : '載入中…'}
+          {loaded ? (filter ? t('沒有符合的 session') : t('目前沒有 session')) : t('載入中…')}
         </div>
       )}
     </div>
@@ -438,9 +481,9 @@ function SessionList() {
 function NotInstalledCard({ provider, hint }: { provider: ProviderId; hint: string }) {
   return (
     <div className="not-installed-card">
-      <div className="ni-title">尚未安裝 {providerName(provider)}</div>
+      <div className="ni-title">{t('尚未安裝 ')}{providerName(provider)}</div>
       <div className="ni-desc">
-        此電腦目前未偵測到 <b>{provider}</b> 指令。安裝完成後按右上角「⟳」即可開始使用：
+        {t('此電腦目前未偵測到 ')}<b>{provider}</b>{t(' 指令。安裝完成後按右上角「⟳」即可開始使用：')}
       </div>
       <code>{hint}</code>
       <div className="ni-actions">
@@ -448,20 +491,20 @@ function NotInstalledCard({ provider, hint }: { provider: ProviderId; hint: stri
           className="btn sm"
           onClick={() => {
             api.copyText(hint)
-            setStatus('已複製安裝指令')
+            setStatus(t('已複製安裝指令'))
           }}
         >
-          複製指令
+          {t('複製指令')}
         </button>
         <button
           className="btn sm"
           onClick={async () => {
-            setStatus('正在重新檢測 CLI…')
+            setStatus(t('正在重新檢測 CLI…'))
             await detectClis(true)
             await refresh()
           }}
         >
-          重新檢測
+          {t('重新檢測')}
         </button>
       </div>
     </div>
@@ -472,16 +515,16 @@ async function onSessionContextMenu(s: SessionInfo): Promise<void> {
   const action = await api.sessionMenu({ pinned: Boolean(s.pinned) })
   if (action === 'open') openSession(s)
   else if (action === 'open-terminal') {
-    if (!isInstalled(getState(), s.provider)) setStatus(`尚未安裝 ${providerName(s.provider)}`, true)
+    if (!isInstalled(getState(), s.provider)) setStatus(t('尚未安裝 {0}', providerName(s.provider)), true)
     else await api.openInTerminal(s.provider, s.id, s.cwd)
   } else if (action === 'pin') await togglePin(s)
   else if (action === 'rename') openRenameModal(s)
   else if (action === 'copy-command') {
     api.copyText(resumeCommand(s))
-    setStatus('已複製 resume 指令')
+    setStatus(t('已複製 resume 指令'))
   } else if (action === 'reveal') {
     if (s.cwd) api.revealFolder(s.cwd)
-    else setStatus('不知道這個 session 的工作目錄', true)
+    else setStatus(t('不知道這個 session 的工作目錄'), true)
   } else if (action === 'delete') await deleteSession(s)
 }
 
@@ -493,15 +536,16 @@ const SessionItem = memo(function SessionItem(props: {
   selectMode: boolean
   checked: boolean
   meta: string
+  showProvider: boolean
 }) {
-  const { session: s, chatKey, flags, active, selectMode, checked, meta } = props
+  const { session: s, chatKey, flags, active, selectMode, checked, meta, showProvider } = props
   const running = flags.includes('r')
   return (
     <div
-      className={`item${running ? ' running' : ''}${flags.includes('a') ? ' attention' : ''}${active ? ' active' : ''}`}
+      className={`item${itemStateClass(flags)}${active ? ' active' : ''}`}
       data-key={chatKey}
       data-id={s.id}
-      title={`${s.title}\n${s.cwd ?? ''}\n${s.id}`}
+      title={`${s.title}\n${providerName(s.provider)} · ${s.cwd ?? ''}\n${s.id}`}
       onClick={() => (selectMode ? toggleSelected(s.id) : openSession(s))}
       onContextMenu={(ev) => {
         if (selectMode) return
@@ -511,15 +555,21 @@ const SessionItem = memo(function SessionItem(props: {
     >
       {selectMode ? <input className="chk" type="checkbox" checked={checked} readOnly /> : <span className="dot"></span>}
       <div className="body">
-        <div className="title">{s.title}</div>
-        <div className="meta">{meta}</div>
+        <div className="title">
+          {s.title}
+        </div>
+        <div className="meta">
+          {showProvider && <CliTag provider={s.provider} />}
+          <StateBadge flags={flags} />
+          {meta}
+        </div>
       </div>
       {!selectMode && (
         <div className="actions">
           {running && (
             <button
               className="stop"
-              title="停止生成"
+              title={t('停止生成')}
               onClick={(ev) => {
                 ev.stopPropagation()
                 void stopChat(chatKey)
@@ -530,7 +580,7 @@ const SessionItem = memo(function SessionItem(props: {
           )}
           <button
             className="del"
-            title="刪除"
+            title={t('刪除')}
             onClick={(ev) => {
               ev.stopPropagation()
               void deleteSession(s)

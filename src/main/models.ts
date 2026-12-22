@@ -4,33 +4,40 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ModeOption, ModelOption, OrchestratorConfig, ProviderCapabilities, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
+import { CodexAppClient } from './codexAppClient'
 import { agyDir as agyCliDir, claudeDir, codexHome as codexHomeDir, opencodeConfigDir, opencodeStateDir } from './cliPaths'
 import { getShellEnv } from './shellEnv'
+import { withTimeout } from './procUtil'
+import { t } from '../shared/i18n'
 
-const CLAUDE_MODES: ModeOption[] = [
-  { id: 'default', name: 'default', description: '一般操作可執行，修改檔案或危險指令前先詢問' },
-  { id: 'auto', name: 'auto', description: '自動判斷安全操作，高風險再詢問' },
-  { id: 'acceptEdits', name: 'acceptEdits', description: '自動允許檔案編輯' },
-  { id: 'plan', name: 'plan', description: '僅分析與規劃，不實際修改檔案或執行指令' },
-  { id: 'dontAsk', name: 'dontAsk', description: '不跳授權提示（需授權的操作自動拒絕）' },
-  { id: 'bypassPermissions', name: 'bypassPermissions', description: '允許所有工具操作不詢問' }
+const CLAUDE_MODES = (): ModeOption[] => [
+  { id: 'default', name: 'default', description: t('一般操作可執行，修改檔案或危險指令前先詢問') },
+  { id: 'auto', name: 'auto', description: t('自動判斷安全操作，高風險再詢問') },
+  { id: 'acceptEdits', name: 'acceptEdits', description: t('自動允許檔案編輯') },
+  { id: 'plan', name: 'plan', description: t('僅分析與規劃，不實際修改檔案或執行指令') },
+  { id: 'dontAsk', name: 'dontAsk', description: t('不跳授權提示（需授權的操作自動拒絕）') },
+  { id: 'bypassPermissions', name: 'bypassPermissions', description: t('允許所有工具操作不詢問') }
 ]
 
-const AGY_MODES: ModeOption[] = [
-  { id: 'auto', name: 'auto', description: '自動執行工具與程式碼修改' },
-  { id: 'accept-edits', name: 'accept-edits', description: '自動接受檔案編輯' },
-  { id: 'plan', name: 'plan', description: '先進行調查與規劃，不直接修改' }
+const AGY_MODES = (): ModeOption[] => [
+  { id: 'auto', name: 'auto', description: t('自動執行工具與程式碼修改') },
+  { id: 'accept-edits', name: 'accept-edits', description: t('自動接受檔案編輯') },
+  { id: 'plan', name: 'plan', description: t('先進行調查與規劃，不直接修改') }
 ]
 
-const CODEX_MODES: ModeOption[] = [
-  { id: 'full-auto', name: 'full-auto', description: '沙盒內自動執行編輯與指令' },
-  { id: 'default', name: 'default', description: '使用 Codex 設定檔預設模式' },
-  { id: 'bypass', name: 'bypass', description: '跳過所有核准與沙盒限制' }
+// 模式清單是函式：說明文字依目前語言產生
+// 對應 codexAppClient.ts 的 MODE_POLICY
+const CODEX_MODES = (): ModeOption[] => [
+  { id: 'auto', name: 'auto', description: t('工作目錄內自動編輯與執行，超出範圍時詢問') },
+  { id: 'read-only', name: 'read-only', description: t('唯讀，修改檔案或執行指令前詢問') },
+  { id: 'full-auto', name: 'full-auto', description: t('工作目錄內自動執行，不詢問') },
+  { id: 'bypass', name: 'bypass', description: t('跳過所有核准與沙盒限制') },
+  { id: 'default', name: 'default', description: t('使用 Codex 設定檔（config.toml）') }
 ]
 
-const OPENCODE_MODES: ModeOption[] = [
-  { id: 'build', name: 'build', description: '預設代理，依權限設定執行工具與修改程式碼' },
-  { id: 'plan', name: 'plan', description: '唯讀規劃模式，先分析與規劃不直接修改檔案' }
+const OPENCODE_MODES = (): ModeOption[] => [
+  { id: 'build', name: 'build', description: t('預設代理，依權限設定執行工具與修改程式碼') },
+  { id: 'plan', name: 'plan', description: t('唯讀規劃模式，先分析與規劃不直接修改檔案') }
 ]
 
 export async function getProviderCapabilities(provider: ProviderId, cwd?: string): Promise<ProviderCapabilities> {
@@ -149,7 +156,7 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
     defaultMode,
     defaultEffort,
     models,
-    modes: CLAUDE_MODES
+    modes: CLAUDE_MODES()
   }
 }
 
@@ -274,7 +281,7 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
         : typeof settings.defaultMode === 'string' && settings.defaultMode.trim()
           ? settings.defaultMode.trim()
           : ''
-    if (rawMode && AGY_MODES.some((m) => m.id === rawMode)) {
+    if (rawMode && AGY_MODES().some((m) => m.id === rawMode)) {
       defaultMode = rawMode
     }
     if (typeof settings.orchestrator?.planner === 'string') {
@@ -421,7 +428,7 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
     finalModels.push({
       id: 'orchestrator',
       name: 'Orchestrator',
-      description: '規劃 (Planner) + 執行 (Executor) 雙模型協作',
+      description: t('規劃 (Planner) + 執行 (Executor) 雙模型協作'),
       isOrchestrator: true
     })
 
@@ -439,7 +446,7 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
     defaultMode,
     defaultEffort,
     models: finalModels,
-    modes: AGY_MODES,
+    modes: AGY_MODES(),
     orchestrator
   }
 }
@@ -460,11 +467,30 @@ function parseAgyModelLabel(label: string): { modelLabel: string; effort?: strin
 }
 
 // ================================================================ Codex CLI
+
+type CodexModelList = Awaited<ReturnType<CodexAppClient['listModels']>>
+let codexModelCache: { at: number; value: CodexModelList } | undefined
+
+/** 向 app-server 查詢帳號實際可用的模型（快取 10 分鐘，每次查詢要啟動一個 app-server）。 */
+async function listCodexModels(): Promise<CodexModelList | undefined> {
+  if (codexModelCache && Date.now() - codexModelCache.at < 10 * 60 * 1000) return codexModelCache.value
+  const client = new CodexAppClient()
+  try {
+    const value = await withTimeout(client.listModels(), 15000)
+    if (value.models.length) codexModelCache = { at: Date.now(), value }
+    return value
+  } catch {
+    return undefined // 未安裝或查詢失敗時只列設定檔的模型
+  } finally {
+    client.shutdown()
+  }
+}
+
 async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
   const codexHome = codexHomeDir()
   let defaultModel: string | undefined
   let defaultEffort: string | undefined
-  let defaultMode = 'full-auto'
+  let defaultMode = 'auto'
 
   try {
     const toml = await fs.readFile(join(codexHome, 'config.toml'), 'utf8')
@@ -490,12 +516,13 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
     if (!map.has(m.id)) map.set(m.id, m)
   }
 
+  const listed = await listCodexModels()
   if (defaultModel) {
-    add({ id: defaultModel, name: defaultModel, efforts: ['low', 'medium', 'high'] })
+    const hit = listed?.models.find((m) => m.id === defaultModel)
+    add(hit ?? { id: defaultModel, name: defaultModel, efforts: ['low', 'medium', 'high'] })
   }
-  add({ id: 'gpt-5-codex', name: 'gpt-5-codex', efforts: ['low', 'medium', 'high'] })
-  add({ id: 'o3', name: 'o3', efforts: ['low', 'medium', 'high'] })
-  add({ id: 'o4-mini', name: 'o4-mini', efforts: ['low', 'medium', 'high'] })
+  for (const m of listed?.models ?? []) add(m)
+  if (!defaultModel) defaultModel = listed?.defaultModel
 
   return {
     provider: 'codex',
@@ -503,7 +530,7 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
     defaultMode,
     defaultEffort,
     models: [...map.values()],
-    modes: CODEX_MODES
+    modes: CODEX_MODES()
   }
 }
 
@@ -637,6 +664,6 @@ async function loadOpencodeCapabilities(cwd?: string): Promise<ProviderCapabilit
     defaultModel,
     defaultMode: defaultMode || 'build',
     models: [...map.values()],
-    modes: OPENCODE_MODES
+    modes: OPENCODE_MODES()
   }
 }

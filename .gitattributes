@@ -3,3 +3,7 @@
 
 # shell 腳本固定 LF（在 Linux / 容器執行，CRLF 會出現 /bin/sh^M 錯誤）
 *.sh text eol=lf
+
+# GitHub 語言統計排除 CI 產生的套件管理器 manifest（Homebrew Cask 是 Ruby 語法，會被算成 Ruby）
+Casks/** linguist-generated
+bucket/** linguist-generated

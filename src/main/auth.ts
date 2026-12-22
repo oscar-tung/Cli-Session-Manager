@@ -7,6 +7,7 @@ import { execCliCapture } from './cliExec'
 import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { openCommandInSystemTerminal } from './terminal'
+import { locale, t } from '../shared/i18n'
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
 const SAFE_ARG = /^[0-9A-Za-z._:@/-]+$/
@@ -35,9 +36,9 @@ const AUTH: Record<ProviderId, AuthSpec> = {
       try {
         const j = JSON.parse(r.output)
         const details: string[] = []
-        if (j.orgName) details.push(`組織：${j.orgName}`)
-        if (j.planTier || j.subscriptionType) details.push(`方案：${j.planTier || j.subscriptionType}`)
-        if (j.loginExpiresAt) details.push(`到期：${new Date(j.loginExpiresAt).toLocaleString('zh-TW')}`)
+        if (j.orgName) details.push(t('組織：{0}', j.orgName))
+        if (j.planTier || j.subscriptionType) details.push(t('方案：{0}', j.planTier || j.subscriptionType))
+        if (j.loginExpiresAt) details.push(t('到期：{0}', new Date(j.loginExpiresAt).toLocaleString(locale())))
         return {
           loggedIn: Boolean(j.loggedIn),
           account: typeof j.email === 'string' ? j.email : undefined,
@@ -78,6 +79,7 @@ const AUTH: Record<ProviderId, AuthSpec> = {
       return { loggedIn: hasAuth, detail: hasAuth ? out : undefined }
     },
     interactiveOnly: {
+      // 中文原文，回傳前再翻譯
       loginMessage: '已在系統終端機開啟 OpenCode 登入精靈，完成後請點「重新檢查狀態」。',
       logoutMessage: '已在系統終端機開啟 OpenCode 登出選單。'
     }
@@ -99,7 +101,7 @@ export async function startCliLogin(
   if (spec.interactiveOnly || !spec.loginArgs) {
     const extra = mode && SAFE_ARG.test(mode) ? [mode] : []
     await openCommandInSystemTerminal(provider, [...spec.prefix, 'login', ...extra], cwd)
-    return { code: 0, output: spec.interactiveOnly?.loginMessage ?? '已在系統終端機開啟登入流程。' }
+    return { code: 0, output: t(spec.interactiveOnly?.loginMessage ?? '已在系統終端機開啟登入流程。') }
   }
 
   cancelCliLogin(provider)
@@ -107,7 +109,7 @@ export async function startCliLogin(
   const env = await getShellEnv()
   const resolved = resolveCliBinary(provider, env)
   if (!resolved) {
-    return { code: 127, output: `找不到 ${provider} CLI，請先安裝。` }
+    return { code: 127, output: t('找不到 {0} CLI，請先安裝。', provider) }
   }
 
   const args = spec.loginArgs(mode)
@@ -136,7 +138,7 @@ export async function startCliLogin(
 
     const timer = setTimeout(() => {
       cancelCliLogin(provider)
-      out += '\n（登入逾時）'
+      out += t('\n（登入逾時）')
       finish(124)
     }, 180_000)
 
@@ -164,7 +166,7 @@ export async function logoutCli(provider: ProviderId, cwd?: string): Promise<Mcp
   const args = [...spec.prefix, 'logout']
   if (spec.interactiveOnly) {
     await openCommandInSystemTerminal(provider, args, cwd)
-    return { code: 0, output: spec.interactiveOnly.logoutMessage }
+    return { code: 0, output: t(spec.interactiveOnly.logoutMessage) }
   }
   return execCliCapture(provider, args, cwd, 20000)
 }

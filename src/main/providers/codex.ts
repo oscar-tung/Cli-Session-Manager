@@ -167,7 +167,9 @@ export async function deleteCodexSession(id: string): Promise<void> {
   fileIndex.delete(id)
 }
 
-export async function loadCodexTranscript(id: string): Promise<{ messages: ChatMessage[]; cwd?: string }> {
+export async function loadCodexTranscript(
+  id: string
+): Promise<{ messages: ChatMessage[]; cwd?: string }> {
   const files: string[] = []
   await collectJsonl(sessionsRoot(), files)
   const target = files.find((f) => f.toLowerCase().endsWith(`${id.toLowerCase()}.jsonl`))
@@ -192,9 +194,18 @@ export async function loadCodexTranscript(id: string): Promise<{ messages: ChatM
       cwd = o.payload.cwd
     } else if (o.type === 'event_msg' && o.payload?.type === 'user_message') {
       const txt = (o.payload.message ?? o.payload.text ?? '').trim()
-      if (!txt) continue
+      const imageCount =
+        (Array.isArray(o.payload.images) ? o.payload.images.length : 0) +
+        (Array.isArray(o.payload.local_images) ? o.payload.local_images.length : 0)
+      if (!txt && !imageCount) continue
       currentAssistant = null
-      messages.push({ id: `cx-u-${messages.length}`, role: 'user', text: txt, timestamp: ts })
+      messages.push({
+        id: `cx-u-${messages.length}`,
+        role: 'user',
+        text: txt,
+        imageCount: imageCount || undefined,
+        timestamp: ts
+      })
     } else if (o.type === 'event_msg' && o.payload?.type === 'agent_message') {
       const txt = (o.payload.message ?? o.payload.text ?? '').trim()
       if (!txt) continue

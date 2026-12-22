@@ -12,6 +12,8 @@ import { resolveCliBinary } from './cliDetect'
 import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { summarizeToolArgs } from './toolSummary'
+import { acpNativeCommands, setNativeCommands } from './nativeCommands'
+import { t } from '../shared/i18n'
 
 interface PendingRpc {
   resolve: (value: any) => void
@@ -36,6 +38,8 @@ export class AcpClient {
   private nextId = 1
   private pendingRpc = new Map<number, PendingRpc>()
   private buffer = ''
+  /** initialize 回報的 promptCapabilities.image。 */
+  private imageSupported = false
 
   /** key -> ACP sessionId */
   private keySessions = new Map<string, string>()
@@ -69,7 +73,7 @@ export class AcpClient {
     const env = await getShellEnv()
     const resolved = resolveCliBinary(this.provider, env)
     if (!resolved) {
-      throw new Error(`找不到 ${this.provider} CLI 執行檔`)
+      throw new Error(t('找不到 {0} CLI 執行檔', this.provider))
     }
 
     const args = [...resolved.prefixArgs, ...this.acpArgs]
@@ -106,10 +110,11 @@ export class AcpClient {
       this.handleProcessExit(new Error(`${this.provider} acp ended (code ${code ?? 1})`))
     })
 
-    await this.request('initialize', {
+    const init = await this.request('initialize', {
       protocolVersion: 1,
       clientInfo: { name: pkg.name || 'cli-session-manager', version: pkg.version || '0.3.0' }
     })
+    this.imageSupported = Boolean(init?.agentCapabilities?.promptCapabilities?.image)
   }
 
   private handleProcessExit(err: Error): void {
@@ -234,8 +239,8 @@ export class AcpClient {
           kind: normalizeOptionKind(opt.kind)
         }))
       : [
-          { optionId: 'allow', name: '允許一次', kind: 'allow_once' },
-          { optionId: 'deny', name: '拒絕', kind: 'reject_once' }
+          { optionId: 'allow', name: t('允許一次'), kind: 'allow_once' },
+          { optionId: 'deny', name: t('拒絕'), kind: 'reject_once' }
         ]
 
     const isEditTool =
@@ -244,7 +249,7 @@ export class AcpClient {
       const allowIdx = options.findIndex((o) => o.kind === 'allow_once')
       options.splice(allowIdx >= 0 ? allowIdx + 1 : 1, 0, {
         optionId: '__accept_edits__',
-        name: '允許並自動接受本對話編輯',
+        name: t('允許並自動接受本對話編輯'),
         kind: 'allow_always'
       })
     }
@@ -262,11 +267,19 @@ export class AcpClient {
 
   private handleSessionUpdate(params: any): void {
     const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : ''
-    const key = this.sessionToKey.get(sessionId)
-    if (!key) return
-
     const upd = params?.update || params
     const kind = upd?.sessionUpdate
+    if (kind === 'available_commands_update') {
+      // 可能在 session 對應到對話之前就送來，先記下清單
+      const commands = acpNativeCommands(upd.availableCommands)
+      setNativeCommands(this.provider, commands)
+      const k = this.sessionToKey.get(sessionId)
+      if (k) this.emit({ type: 'commands', key: k, commands })
+      return
+    }
+
+    const key = this.sessionToKey.get(sessionId)
+    if (!key) return
     if (kind === 'agent_thought_chunk') {
       const text = extractContentText(upd.content)
       if (text) this.emit({ type: 'thinking_delta', key, delta: text })
@@ -300,6 +313,11 @@ export class AcpClient {
     }
 
     await this.ensureReady()
+    if (o.images?.length && !this.imageSupported) {
+      this.emit({ type: 'error', key, message: t('這個 CLI 不支援圖片輸入，請移除圖片後再送出。') })
+      this.emit({ type: 'done', key, exitCode: 1 })
+      return
+    }
 
     const cwd = o.cwd && existsSync(o.cwd) ? o.cwd : homedir()
     let sessionId = this.keySessions.get(key) || (o.resumeId ? o.resumeId : undefined)
@@ -328,7 +346,7 @@ export class AcpClient {
     }
 
     if (!sessionId) {
-      this.emit({ type: 'error', key, message: `無法建立 ${this.provider} ACP session` })
+      this.emit({ type: 'error', key, message: t('無法建立 {0} ACP session', this.provider) })
       this.emit({ type: 'done', key, exitCode: 1 })
       return
     }
@@ -377,7 +395,10 @@ export class AcpClient {
     try {
       await this.request('session/prompt', {
         sessionId,
-        prompt: [{ type: 'text', text: o.prompt }]
+        prompt: [
+          ...(o.images ?? []).map((img) => ({ type: 'image', data: img.data, mimeType: img.mimeType })),
+          ...(o.prompt ? [{ type: 'text', text: o.prompt }] : [])
+        ]
       })
       this.clearKeyPendingPerms(key)
       this.activeKeys.delete(key)

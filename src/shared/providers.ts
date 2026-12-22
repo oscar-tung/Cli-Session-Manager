@@ -4,6 +4,7 @@ export interface ProviderSpec {
   id: ProviderId
   name: string
   defaultMode: string
+  /** 中文原文，顯示前用 `t()` 翻譯。 */
   installHint: string
   resumeArgs: (sessionId: string) => string[]
   supportsAgentsCmd: boolean

@@ -2,9 +2,10 @@ import { ALL_PROVIDERS, providerName } from '../../../shared/providers'
 import type { ProviderId, SessionInfo } from '../../../shared/types'
 import { api } from '../lib/api'
 import { fmtSize } from '../lib/util'
-import { chatKeyFor, getState, mutate, setStatus, type ConfirmOptions } from '../store'
+import { chatKeyFor, getState, mutate, setStatus, type ConfirmOptions, type ListView } from '../store'
 import { ensureCapabilities } from './capabilities'
 import { forgetChat, showChat, stopChat } from './chat'
+import { locale, t } from '../../../shared/i18n'
 
 export async function detectClis(force = false): Promise<void> {
   try {
@@ -17,7 +18,23 @@ export async function detectClis(force = false): Promise<void> {
   }
 }
 
-export async function refresh(p: ProviderId = getState().provider, quiet = false): Promise<void> {
+/** 重新載入 session 清單；不指定 CLI 時載入目前檢視（全部檢視時載入每個 CLI）。 */
+export async function refresh(p?: ProviderId, quiet = false): Promise<void> {
+  if (!p) {
+    const view = getState().view
+    if (view !== 'all') return refresh(view, quiet)
+    if (!quiet) setStatus(t('載入中…'))
+    await Promise.all(ALL_PROVIDERS.map((x) => refreshOne(x, true)))
+    if (!quiet) {
+      const n = ALL_PROVIDERS.reduce((acc, x) => acc + getState().sessions[x].length, 0)
+      setStatus(t('{0} 個 session · 更新於 {1}', n, new Date().toLocaleTimeString(locale())))
+    }
+    return
+  }
+  return refreshOne(p, quiet)
+}
+
+async function refreshOne(p: ProviderId, quiet: boolean): Promise<void> {
   {
     const s = getState()
     if (!s.cliStatuses[p] || !s.capabilities[p]) await detectClis(false)
@@ -31,31 +48,33 @@ export async function refresh(p: ProviderId = getState().provider, quiet = false
   const st = getState().cliStatuses[p]
   if (st && !st.installed) {
     setList(await api.listSessions(p).catch(() => []))
-    if (p === getState().provider) setStatus(`${providerName(p)} 尚未安裝`)
+    if (p === getState().view) setStatus(t('{0} 尚未安裝', providerName(p)))
     return
   }
 
-  if (!quiet) setStatus('載入中…')
+  if (!quiet) setStatus(t('載入中…'))
   try {
     const list = await api.listSessions(p)
     setList(list)
-    setStatus(`${list.length} 個 session · 更新於 ${new Date().toLocaleTimeString('zh-TW')}`)
+    if (!quiet || p === getState().view) setStatus(t('{0} 個 session · 更新於 {1}', list.length, new Date().toLocaleTimeString(locale())))
   } catch (e: any) {
     mutate((s) => {
       s.loaded[p] = true
     })
-    setStatus(`載入失敗：${e?.message ?? e}`, true)
+    setStatus(t('載入失敗：{0}', e?.message ?? e), true)
   }
 }
 
-export function selectProvider(next: ProviderId): void {
+export function selectView(next: ListView): void {
   mutate((s) => {
     s.providerMenuOpen = false
   })
-  if (next === getState().provider) return
-  localStorage.setItem('provider', next)
+  if (next === getState().view) return
+  localStorage.setItem('view', next)
+  if (next !== 'all') localStorage.setItem('provider', next)
   mutate((s) => {
-    s.provider = next
+    s.view = next
+    if (next !== 'all') s.provider = next
     s.selectMode = false
     s.selectedIds = []
   })
@@ -167,23 +186,23 @@ export function settleConfirm(ok: boolean): void {
 // ---------------------------------------------------------------- 刪除
 export async function deleteSession(sess: SessionInfo): Promise<void> {
   const ok = await confirmDialog({
-    title: '確定要刪除這個 session？',
+    title: t('確定要刪除這個 session？'),
     itemTitle: sess.title,
     itemSub: sess.id,
-    okLabel: '刪除'
+    okLabel: t('刪除')
   })
   if (!ok) return
   await stopChat(chatKeyFor(getState(), sess))
   forgetChat(sess)
-  setStatus('刪除中…')
+  setStatus(t('刪除中…'))
   try {
     await api.deleteSession(sess.provider, sess.id)
     mutate((s) => {
       s.sessions[sess.provider] = s.sessions[sess.provider].filter((x) => x.id !== sess.id)
     })
-    setStatus('已刪除')
+    setStatus(t('已刪除'))
   } catch (e: any) {
-    setStatus(`刪除失敗：${e?.message ?? e}`, true)
+    setStatus(t('刪除失敗：{0}', e?.message ?? e), true)
   }
   void refresh(sess.provider, true)
 }
@@ -192,27 +211,34 @@ export async function batchDeleteSessions(targets: SessionInfo[], label: string)
   if (targets.length === 0) return
   const bytes = targets.reduce((acc, x) => acc + (x.sizeBytes ?? 0), 0)
   const ok = await confirmDialog({
-    title: `確定要刪除這 ${targets.length} 個 session？`,
+    title: t('確定要刪除這 {0} 個 session？', targets.length),
     itemTitle: label,
-    itemSub: bytes > 0 ? `共 ${targets.length} 個項目 · 約 ${fmtSize(bytes)}` : `共 ${targets.length} 個項目`,
-    okLabel: `刪除 ${targets.length} 個`
+    itemSub: bytes > 0 ? t('共 {0} 個項目 · 約 {1}', targets.length, fmtSize(bytes)) : t('共 {0} 個項目', targets.length),
+    okLabel: t('刪除 {0} 個', targets.length)
   })
   if (!ok) return
-  const p = targets[0].provider
   for (const sess of targets) {
     await stopChat(chatKeyFor(getState(), sess))
     forgetChat(sess)
   }
-  setStatus(`正在刪除 ${targets.length} 個 session…`)
-  const ids = targets.map((x) => x.id)
-  const { deleted, failed } = await api.deleteSessions(p, ids)
-  const idSet = new Set(ids)
-  mutate((s) => {
-    s.sessions[p] = s.sessions[p].filter((x) => !idSet.has(x.id))
-  })
+  setStatus(t('正在刪除 {0} 個 session…', targets.length))
+  // 全部檢視時可能混了多個 CLI，各自交給對應的 CLI 刪除
+  let deleted = 0
+  let failed = 0
+  for (const p of ALL_PROVIDERS) {
+    const ids = targets.filter((x) => x.provider === p).map((x) => x.id)
+    if (!ids.length) continue
+    const res = await api.deleteSessions(p, ids)
+    deleted += res.deleted
+    failed += res.failed
+    const idSet = new Set(ids)
+    mutate((s) => {
+      s.sessions[p] = s.sessions[p].filter((x) => !idSet.has(x.id))
+    })
+    void refresh(p, true)
+  }
   exitSelectMode()
-  setStatus(failed > 0 ? `已刪除 ${deleted} 個，失敗 ${failed} 個` : `已刪除 ${deleted} 個 session`, failed > 0)
-  void refresh(p, true)
+  setStatus(failed > 0 ? t('已刪除 {0} 個，失敗 {1} 個', deleted, failed) : t('已刪除 {0} 個 session', deleted), failed > 0)
 }
 
 /** 清理對話框中的快速清理預設選項（已釘選的 session 一律保留）。 */
@@ -221,7 +247,7 @@ export function cleanPresets(sessions: SessionInfo[]): { label: string; items: S
   const now = Date.now()
   const day = 86400 * 1000
   return [
-    { label: '清理 7 天前的 session', items: list.filter((x) => x.updatedAt < now - 7 * day) },
-    { label: '清理 30 天前的 session', items: list.filter((x) => x.updatedAt < now - 30 * day) }
+    { label: t('清理 7 天前的 session'), items: list.filter((x) => x.updatedAt < now - 7 * day) },
+    { label: t('清理 30 天前的 session'), items: list.filter((x) => x.updatedAt < now - 30 * day) }
   ]
 }

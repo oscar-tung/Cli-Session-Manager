@@ -20,7 +20,8 @@ npm run build
 
 ## 規則
 
-- **語言**：UI 文字、文件、程式碼註解、與使用者溝通都用台灣繁體中文；程式碼識別字用英文。
+- **語言**：文件、程式碼註解、與使用者溝通都用台灣繁體中文；程式碼識別字用英文。
+- **介面文字**：寫繁體中文並用 `t()`（`src/shared/i18n.ts`）包起來，同時在 `src/shared/i18n.en.ts` 加上英文。參數用 `t('已刪除 {0} 個', n)`。模組載入時就建立的清單（例如 `shared/slashCommands.ts`）保留中文原文，顯示前再 `t()`，否則切換語言後不會更新。
 - **分層**：
   - main 碰檔案與子程序；renderer 只透過 `window.api`。
   - 新增 IPC 時要一起改 `src/shared/types.ts` 的 `Api`、`src/preload/index.ts`、`src/main/index.ts`。
