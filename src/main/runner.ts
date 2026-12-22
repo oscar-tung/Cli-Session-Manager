@@ -1,9 +1,10 @@
-import { ChildProcess, execFile, spawn } from 'node:child_process'
+import { ChildProcess, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { PermissionOption, ProviderId, SendPromptOptions, StreamEvent } from '../shared/types'
 import { AcpClient } from './acpClient'
 import { resolveCliBinary } from './cliDetect'
+import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { summarizeToolArgs } from './toolSummary'
 
@@ -54,7 +55,7 @@ export class StreamRunner {
     const child = spawn(resolved.file, args, {
       cwd,
       env: env as NodeJS.ProcessEnv,
-      // Claude needs open stdin for stream-json input + bidirectional control_response; others ignore stdin
+      // Claude 需要保持 stdin 開啟，用於 stream-json 輸入與雙向 control_response；其他 CLI 不使用 stdin
       stdio: [o.provider === 'claude' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true
     })
@@ -68,7 +69,7 @@ export class StreamRunner {
 
     let stdoutBuf = ''
     let stderrBuf = ''
-    // Track partial tool_use input JSON blocks for Claude stream_event
+    // 追蹤 Claude stream_event 中尚未完整的 tool_use 輸入 JSON 區塊
     const claudeBlocks = new Map<number, { type: string; id?: string; name?: string; json: string }>()
 
     const handleLine = (line: string) => {
@@ -121,7 +122,7 @@ export class StreamRunner {
     })
   }
 
-  // ---------------------------------------------------------------- Claude stream-json parser
+  // ---------------------------------------------------------------- Claude stream-json 解析
   private parseClaudeEvent(
     key: string,
     obj: any,
@@ -181,6 +182,7 @@ export class StreamRunner {
         key,
         sessionId: obj.session_id,
         model: obj.model,
+        mode: typeof obj.permissionMode === 'string' && obj.permissionMode ? obj.permissionMode : undefined,
         skills: Array.isArray(obj.skills) ? obj.skills : Array.isArray(obj.slash_commands) ? obj.slash_commands : undefined
       })
       return
@@ -234,7 +236,7 @@ export class StreamRunner {
     }
   }
 
-  // ---------------------------------------------------------------- Codex `--json` parser
+  // ---------------------------------------------------------------- Codex `--json` 解析
   private parseCodexEvent(key: string, obj: any) {
     if (obj.type === 'thread.started' && obj.thread_id) {
       this.emit({ type: 'session', key, sessionId: obj.thread_id })
@@ -334,19 +336,13 @@ export class StreamRunner {
         clearTimeout(timer)
         resolve()
       })
-      if (process.platform === 'win32' && child.pid) {
-        execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
-          clearTimeout(timer)
-          resolve()
-        })
-      } else {
-        try {
-          child.kill('SIGTERM')
-        } catch {
+      void killTree(child).then(() => {
+        // taskkill 會等整棵程序樹結束才返回；POSIX 上則繼續等待 'close'。
+        if (process.platform === 'win32') {
           clearTimeout(timer)
           resolve()
         }
-      }
+      })
     })
   }
 

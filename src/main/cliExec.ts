@@ -3,11 +3,12 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { McpRunResult, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
+import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
 
-/** Run an official CLI binary with captured stdout/stderr (no shell, no console window). */
+/** 執行官方 CLI 執行檔並擷取 stdout/stderr（不經 shell、不開主控台視窗）。 */
 export async function execCliCapture(
   provider: ProviderId,
   args: string[],
@@ -35,11 +36,7 @@ export async function execCliCapture(
       resolve({ code, output: out.replace(ANSI, '').replace(/\r/g, '').trim() })
     }
     const timer = setTimeout(() => {
-      try {
-        child.kill()
-      } catch {
-        /* ignore */
-      }
+      void killTree(child)
       out += '\n（逾時）'
       finish(124)
     }, timeoutMs)

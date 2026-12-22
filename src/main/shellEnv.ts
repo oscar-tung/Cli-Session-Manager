@@ -3,8 +3,8 @@ import { execFile } from 'node:child_process'
 let cached: NodeJS.ProcessEnv | null = null
 
 /**
- * GUI apps on macOS/Linux don't inherit the user's login-shell PATH, so `claude` / `agy`
- * may not be found. Resolve the environment from an interactive login shell once.
+ * macOS/Linux 的 GUI 程式不會繼承使用者登入 shell 的 PATH，因此可能找不到 `claude` / `agy`。
+ * 從互動式登入 shell 解析一次環境變數。
  */
 export async function getShellEnv(): Promise<NodeJS.ProcessEnv> {
   if (cached) return cached
@@ -35,7 +35,7 @@ export async function getShellEnv(): Promise<NodeJS.ProcessEnv> {
   return cached
 }
 
-/** Remove variables that would confuse child CLIs when this app is launched from inside one. */
+/** 移除從某個 CLI 內部啟動本 App 時，會干擾子 CLI 的環境變數。 */
 function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {}
   for (const [k, v] of Object.entries(env)) {
@@ -43,6 +43,13 @@ function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_') || k.startsWith('ANTIGRAVITY_')) continue
     if (k.startsWith('ELECTRON_') || k === 'NODE_OPTIONS') continue
     out[k] = v
+  }
+  // 在 Windows 上，agy 每次到了 15 分鐘的更新檢查時間，就會啟動一個分離的背景更新程式，
+  // 並帶有自己的可見主控台視窗，造成黑色視窗閃現。因此在 App 呼叫 CLI 時停用它；
+  // 從一般終端機執行時 agy 仍會自行更新（Windows 終端機啟動器不會傳入這個環境變數）。
+  // 值必須是小寫的 "true"。
+  if (process.platform === 'win32' && out.AGY_CLI_DISABLE_AUTO_UPDATE === undefined) {
+    out.AGY_CLI_DISABLE_AUTO_UPDATE = 'true'
   }
   return out
 }

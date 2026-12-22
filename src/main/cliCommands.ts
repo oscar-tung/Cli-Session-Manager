@@ -1,15 +1,14 @@
-import { existsSync, promises as fs } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { promises as fs } from 'node:fs'
 import { PROVIDERS } from '../shared/providers'
 import type { CliConfigInfo, McpRunResult, PluginInfo, ProviderId, UsageInfo, UsageQuotaRow } from '../shared/types'
 import { execCliCapture } from './cliExec'
+import { userConfigFile } from './cliPaths'
 
 const ALLOWED_SUBCOMMANDS: Record<ProviderId, Set<string>> = {
   claude: new Set(['doctor', 'auth', 'plugin', 'plugins', 'agents', 'mcp', '--version']),
   agy: new Set(['usage', 'agent', 'agents', 'plugin', 'plugins', 'changelog', 'mcp', 'models', '--version']),
   codex: new Set(['mcp', '--version']),
-  opencode: new Set(['mcp', 'plugin', 'models', 'stats', '--version'])
+  opencode: new Set(['mcp', 'plugin', 'models', 'stats', 'reload', 'auth', '--version'])
 }
 
 export async function runCliSubcommand(
@@ -119,18 +118,7 @@ export async function getCliUsage(provider: ProviderId): Promise<UsageInfo> {
 }
 
 export async function readCliConfig(provider: ProviderId): Promise<CliConfigInfo> {
-  const home = homedir()
-  let path: string
-  if (provider === 'claude') {
-    path = join(home, '.claude', 'settings.json')
-  } else if (provider === 'agy') {
-    path = join(home, '.gemini', 'antigravity-cli', 'settings.json')
-  } else if (provider === 'opencode') {
-    const jsonc = join(home, '.config', 'opencode', 'opencode.jsonc')
-    path = existsSync(jsonc) ? jsonc : join(home, '.config', 'opencode', 'opencode.json')
-  } else {
-    path = join(process.env.CODEX_HOME || join(home, '.codex'), 'config.toml')
-  }
+  const path = userConfigFile(provider)
 
   try {
     const raw = await fs.readFile(path, 'utf8')

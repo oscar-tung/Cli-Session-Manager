@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, screen, shell } from 'electron'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import type { ProviderId, SendPromptOptions, SessionMeta, SessionMenuAction } from '../shared/types'
@@ -7,21 +7,17 @@ import { checkAllClis } from './cliDetect'
 import { getProviderCapabilities } from './models'
 import { listMcp, runMcp } from './mcp'
 import { getCliUsage, listCliPlugins, readCliConfig, runCliSubcommand } from './cliCommands'
-import { deleteAgySession, listAgySessions } from './providers/agy'
-import { deleteClaudeSession, listClaudeSessions } from './providers/claude'
-import { deleteCodexSession, listCodexSessions } from './providers/codex'
-import { deleteOpencodeSession, listOpencodeSessions } from './providers/opencode'
+import { SESSION_STORES } from './providers'
 import { StreamRunner } from './runner'
 import { discoverSkills } from './skills'
 import { openInSystemTerminal } from './terminal'
-import { loadSessionTranscript } from './transcripts'
 
 let win: BrowserWindow | null = null
 const runner = new StreamRunner((ev) => {
   if (win && !win.isDestroyed()) win.webContents.send('stream:event', ev)
 })
 
-// ---- persisted session metadata (custom title, pinned, remembered cwd) ----
+// ---- 持久化的 session 中繼資料（自訂標題、釘選、記住的 cwd） ----
 const metaFile = () => join(app.getPath('userData'), 'session-meta.json')
 const legacyCwdFile = () => join(app.getPath('userData'), 'session-cwd.json')
 let metaStore: Record<string, SessionMeta> | null = null
@@ -36,7 +32,7 @@ async function loadMetaStore(): Promise<Record<string, SessionMeta>> {
       const legacy: Record<string, string> = JSON.parse(await fs.readFile(legacyCwdFile(), 'utf8'))
       for (const [k, cwd] of Object.entries(legacy)) metaStore[k] = { cwd }
     } catch {
-      /* no legacy file */
+      /* 沒有舊版檔案 */
     }
   }
   return metaStore!
@@ -80,6 +76,8 @@ async function removeMeta(provider: ProviderId, id: string) {
 }
 
 function createWindow() {
+  // UI 只有深色主題：讓原生標題列（及原生控制項）也呈深色以保持一致。
+  nativeTheme.themeSource = 'dark'
   const wa = screen.getPrimaryDisplay().workAreaSize
   const width = Math.max(760, Math.min(1020, Math.round(wa.width * 0.8)))
   const height = Math.max(480, Math.min(640, Math.round(wa.height * 0.84)))
@@ -91,6 +89,7 @@ function createWindow() {
     center: true,
     backgroundColor: '#232529',
     title: 'CLI Session Manager',
+    icon: join(__dirname, '../renderer/icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -114,9 +113,17 @@ function createWindow() {
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 
+async function deleteSession(provider: ProviderId, id: string): Promise<void> {
+  await runner.stop(id)
+  await SESSION_STORES[provider].remove(id)
+  await removeMeta(provider, id)
+}
+
 function registerIpc() {
   ipcMain.handle('cli:check', (_e, force?: boolean) => checkAllClis(Boolean(force)))
-  ipcMain.handle('cli:capabilities', (_e, provider: ProviderId) => getProviderCapabilities(provider))
+  ipcMain.handle('cli:capabilities', (_e, provider: ProviderId, cwd?: string) =>
+    getProviderCapabilities(provider, cwd)
+  )
   ipcMain.handle('cli:mcpList', (_e, provider: ProviderId, cwd?: string) => listMcp(provider, cwd))
   ipcMain.handle('cli:mcpRun', (_e, provider: ProviderId, args: string[], cwd?: string) =>
     runMcp(provider, Array.isArray(args) ? args.map(String) : [], cwd)
@@ -130,20 +137,12 @@ function registerIpc() {
 
   ipcMain.handle('sessions:list', async (_e, provider: ProviderId) => {
     const store = await loadMetaStore()
-    let list
-    if (provider === 'claude') {
-      list = await listClaudeSessions()
-    } else if (provider === 'codex') {
-      list = await listCodexSessions()
-    } else if (provider === 'opencode') {
-      list = await listOpencodeSessions()
-    } else {
-      const known: Record<string, string> = {}
-      for (const [k, v] of Object.entries(store)) {
-        if (k.startsWith('agy:') && v.cwd) known[k.slice(4)] = v.cwd
-      }
-      list = await listAgySessions(known)
+    const knownCwd: Record<string, string> = {}
+    const prefix = `${provider}:`
+    for (const [k, v] of Object.entries(store)) {
+      if (k.startsWith(prefix) && v.cwd) knownCwd[k.slice(prefix.length)] = v.cwd
     }
+    const list = await SESSION_STORES[provider].list({ knownCwd })
     return list.map((s) => {
       const m = store[`${provider}:${s.id}`]
       if (!m) return s
@@ -157,21 +156,17 @@ function registerIpc() {
     })
   })
 
-  ipcMain.handle('sessions:transcript', (_e, provider: ProviderId, id: string) =>
-    loadSessionTranscript(provider, id)
-  )
+  ipcMain.handle('sessions:transcript', async (_e, provider: ProviderId, id: string) => {
+    const s = SESSION_STORES[provider]
+    return s.isValidId(id) ? s.transcript(id) : { messages: [] }
+  })
 
   ipcMain.handle('skills:list', (_e, provider: ProviderId, cwd?: string) =>
     discoverSkills(provider, cwd)
   )
 
   ipcMain.handle('sessions:delete', async (_e, provider: ProviderId, id: string) => {
-    await runner.stop(id)
-    if (provider === 'claude') await deleteClaudeSession(id)
-    else if (provider === 'codex') await deleteCodexSession(id)
-    else if (provider === 'opencode') await deleteOpencodeSession(id)
-    else await deleteAgySession(id)
-    await removeMeta(provider, id)
+    await deleteSession(provider, id)
   })
 
   ipcMain.handle('sessions:deleteMany', async (_e, provider: ProviderId, ids: string[]) => {
@@ -179,12 +174,7 @@ function registerIpc() {
     let failed = 0
     for (const id of ids) {
       try {
-        await runner.stop(id)
-        if (provider === 'claude') await deleteClaudeSession(id)
-        else if (provider === 'codex') await deleteCodexSession(id)
-        else if (provider === 'opencode') await deleteOpencodeSession(id)
-        else await deleteAgySession(id)
-        await removeMeta(provider, id)
+        await deleteSession(provider, id)
         deleted++
       } catch {
         failed++

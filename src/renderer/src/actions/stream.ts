@@ -1,0 +1,151 @@
+/** 把 CLI 串流事件（來自主程序）套用到所屬的對話。 */
+import { providerName } from '../../../shared/providers'
+import type { ChatMessage, StreamEvent } from '../../../shared/types'
+import { api } from '../lib/api'
+import { findSession, getChat, getState, mutate, showToast } from '../store'
+import { showChat } from './chat'
+import { sendQueuedPrompt } from './send'
+import { refresh } from './sessions'
+
+function notifyIfBackground(key: string, body: string): boolean {
+  const s = getState()
+  const c = s.chats[key]
+  const isBg = key !== s.activeKey || !document.hasFocus()
+  if (c && isBg && s.notifyEnabled) {
+    const title = findSession(s, key)?.title ?? c.title
+    api.notify(`${providerName(c.provider)} · ${title}`, body, key)
+  }
+  return isBg
+}
+
+function onStreamEvent(ev: StreamEvent): void {
+  const key = ev.key
+  if (!getChat(key)) return
+
+  if (ev.type === 'permission_request') {
+    const isBg = notifyIfBackground(key, `需要確認權限：${ev.request.toolName}`)
+    mutate((s) => {
+      const c = s.chats[key]
+      c.pendingPerm = ev.request
+      if (isBg) c.attention = true
+    })
+    return
+  }
+  if (ev.type === 'permission_resolved') {
+    mutate((s) => {
+      const c = s.chats[key]
+      if (c.pendingPerm?.requestId === ev.requestId) c.pendingPerm = undefined
+    })
+    return
+  }
+  if (ev.type === 'mode_changed') {
+    mutate((s) => {
+      s.chats[key].mode = ev.mode
+    })
+    if (key === getState().activeKey) showToast(`已切換為 ${ev.mode}（本對話自動允許編輯）`)
+    return
+  }
+
+  let finishedWithError = false
+  mutate((s) => {
+    const c = s.chats[key]
+    let last = c.messages[c.messages.length - 1] as ChatMessage | undefined
+    if (!last || last.role !== 'assistant') {
+      last = { id: `a-${Date.now()}`, role: 'assistant', text: '', tools: [], streaming: true }
+      c.messages.push(last)
+      last = c.messages[c.messages.length - 1]
+    }
+
+    switch (ev.type) {
+      case 'session': {
+        if (ev.sessionId && !c.sessionId) {
+          c.sessionId = ev.sessionId
+          if (ev.sessionId !== c.key) s.alias[ev.sessionId] = c.key
+          if (c.cwd) void api.rememberCwd(c.provider, ev.sessionId, c.cwd)
+        }
+        if (ev.model && !last.model) last.model = ev.model
+        const cap = s.capabilities[c.provider]
+        if (ev.mode && !c.mode && cap?.modes.some((m) => m.id === ev.mode)) cap.defaultMode = ev.mode
+        if (ev.skills?.length) {
+          const existing = new Set(c.skills.map((x) => x.name))
+          for (const name of ev.skills) {
+            if (name && !existing.has(name)) {
+              c.skills.push({ name, source: 'command' })
+              existing.add(name)
+            }
+          }
+        }
+        return
+      }
+      case 'text_delta':
+        last.text += ev.delta
+        return
+      case 'replace_text':
+        if (!last.text || ev.text.length >= last.text.length) last.text = ev.text
+        return
+      case 'thinking_delta':
+        last.thinking = (last.thinking || '') + ev.delta
+        return
+      case 'tool_start': {
+        if (!last.tools) last.tools = []
+        const hit = last.tools.find((t) => t.id === ev.id)
+        if (hit) {
+          if (ev.summary) hit.summary = ev.summary
+        } else {
+          last.tools.push({ id: ev.id, name: ev.name, summary: ev.summary, status: 'running' })
+        }
+        return
+      }
+      case 'tool_done': {
+        const hit = ev.id ? last.tools?.find((t) => t.id === ev.id) : last.tools?.[last.tools.length - 1]
+        if (hit) hit.status = ev.isError ? 'error' : 'done'
+        return
+      }
+      case 'error': {
+        last.isError = true
+        const errLine = `> ⚠️ ${ev.message}`
+        last.text = last.text ? `${last.text}\n\n${errLine}` : errLine
+        return
+      }
+      case 'done': {
+        c.running = false
+        c.pendingPerm = undefined
+        last.streaming = false
+        for (const t of last.tools ?? []) if (t.status === 'running') t.status = 'done'
+        finishedWithError = Boolean(last.isError)
+        return
+      }
+    }
+  })
+
+  if (ev.type === 'done') {
+    if (notifyIfBackground(key, finishedWithError ? '執行發生錯誤' : '已完成回覆')) {
+      mutate((s) => {
+        s.chats[key].attention = true
+      })
+    }
+    const c = getChat(key)
+    if (c) void refresh(c.provider, true)
+    if (c?.queued) setTimeout(() => sendQueuedPrompt(key), 60)
+  }
+}
+
+let registered = false
+
+/** 只訂閱一次主程序事件（IPC bridge 沒有取消訂閱的方法）。 */
+export function registerStreamHandlers(): void {
+  if (registered) return
+  registered = true
+  api.onStreamEvent(onStreamEvent)
+  api.onFocusSession((key) => {
+    const c = getChat(key)
+    if (!c) return
+    if (c.provider !== getState().provider) {
+      localStorage.setItem('provider', c.provider)
+      mutate((s) => {
+        s.provider = c.provider
+      })
+    }
+    void showChat(key)
+  })
+}

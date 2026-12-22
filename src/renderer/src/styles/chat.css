@@ -1,4 +1,4 @@
-/* ---------------- Main CLI-Style Transcript View ---------------- */
+/* ---------------- 主要的 CLI 風格對話紀錄畫面 ---------------- */
 #main {
   flex: 1;
   min-width: 0;
@@ -75,7 +75,7 @@
   padding: 8px 4px;
 }
 
-/* CLI User Prompt Row: `❯ user input` */
+/* CLI 使用者 prompt 列：`❯ user input` */
 .cli-user {
   display: flex;
   align-items: flex-start;
@@ -100,7 +100,7 @@
   word-break: break-word;
 }
 
-/* CLI System / Slash-command Feedback Row: `⎿  Mode set to plan` */
+/* CLI 系統 / slash 指令回饋列：`⎿  Mode set to plan` */
 .cli-system {
   padding-left: 14px;
   color: #b4b4b4;
@@ -126,7 +126,7 @@
   min-width: 0;
 }
 
-/* CLI Assistant Turn: inline Thought + per-line `● Tool(args)` + Markdown output */
+/* CLI assistant 回合：行內 Thought + 每行 `● Tool(args)` + Markdown 輸出 */
 .cli-assistant {
   display: flex;
   flex-direction: column;
@@ -163,7 +163,7 @@
   font-size: 0.94em;
 }
 
-/* Grouped & collapsible tool calls */
+/* 分組且可收合的工具呼叫 */
 .cli-tools-group summary {
   display: inline-flex;
   align-items: center;
@@ -201,7 +201,7 @@
   overflow-y: auto;
 }
 
-/* Per-tool CLI step lines */
+/* 每個工具的 CLI 步驟行 */
 .cli-tools-list {
   display: flex;
   flex-direction: column;
@@ -243,7 +243,7 @@
   color: #9ca3b0;
 }
 
-/* Assistant response row */
+/* Assistant 回應列 */
 .cli-response-row {
   display: flex;
   align-items: flex-start;
@@ -317,7 +317,7 @@
   }
 }
 
-/* Markdown Typography */
+/* Markdown 排版 */
 .md-body {
   color: #d3d7df;
   word-break: break-word;
@@ -438,7 +438,41 @@
   background: #2a2d34;
 }
 
-/* ---------------- Native Composer & Slash Menu ---------------- */
+/* 輸入框上方 CLI 風格的排隊文字：一行淡色文字，沒有控制項 */
+.queue-bar {
+  max-width: 960px;
+  margin: 0 auto 6px;
+  padding: 2px 12px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #8b93a1;
+}
+.queue-bar[hidden] {
+  display: none;
+}
+.queue-label {
+  flex: none;
+  color: var(--active-accent);
+}
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  color: #aab2bf;
+  white-space: pre-wrap;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.queue-tip {
+  flex: none;
+  font-size: 11px;
+  color: #6b7380;
+}
+
+/* ---------------- 原生輸入框與 Slash 選單 ---------------- */
 #composer-wrap {
   position: relative;
   flex: none;
@@ -613,7 +647,7 @@
   display: none;
 }
 
-/* Slash autocomplete popup */
+/* Slash 自動完成彈出選單 */
 #slash-menu {
   position: absolute;
   left: 24px;
@@ -719,7 +753,7 @@
   font-size: 12px;
 }
 
-/* ---------------------------------------------------------------- Permission Approval Card */
+/* ---------------------------------------------------------------- 權限確認卡片 */
 .perm-card {
   margin-bottom: 10px;
   padding: 12px 14px;

@@ -6,7 +6,7 @@ const api: Api = {
   homeDir: homedir(),
   platform: process.platform,
   checkClis: (force) => ipcRenderer.invoke('cli:check', force),
-  getCapabilities: (p) => ipcRenderer.invoke('cli:capabilities', p),
+  getCapabilities: (p, cwd) => ipcRenderer.invoke('cli:capabilities', p, cwd),
   mcpList: (p, cwd) => ipcRenderer.invoke('cli:mcpList', p, cwd),
   mcpRun: (p, args, cwd) => ipcRenderer.invoke('cli:mcpRun', p, args, cwd),
   runCliCommand: (p, args, cwd) => ipcRenderer.invoke('cli:runCommand', p, args, cwd),

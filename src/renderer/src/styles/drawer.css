@@ -1,4 +1,4 @@
-/* CLI-style interactive menu & docked overlay drawer */
+/* CLI 風格互動選單與停靠式浮動面板 */
 .cli-menu {
   margin: 8px 0 4px 0;
   padding: 10px 14px 8px;
@@ -153,7 +153,7 @@
   color: #fff;
 }
 
-/* Docked overlay drawer right above composer */
+/* 停靠在輸入框正上方的浮動面板 */
 .cli-drawer {
   position: absolute;
   left: 0;
@@ -351,4 +351,18 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-family: inherit;
+}
+
+.drawer-note {
+  padding: 8px 2px;
+  color: var(--muted);
+  line-height: 1.55;
+  white-space: pre-line;
+}
+.usage-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #2b2b30;
+  font-size: 12px;
+  color: var(--muted);
 }

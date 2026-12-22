@@ -1,10 +1,10 @@
 import { promises as fs } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
+import { claudeDir } from '../cliPaths'
 import { summarizeToolArgs } from '../toolSummary'
 
-const ROOT = join(homedir(), '.claude', 'projects')
+const ROOT = join(claudeDir(), 'projects')
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HEAD_BYTES = 512 * 1024
 const TAIL_BYTES = 128 * 1024
@@ -79,7 +79,7 @@ async function parseSession(
   const headTruncated = stat.size > HEAD_BYTES
   const scan = (text: string, isTail: boolean) => {
     const lines = text.split('\n')
-    // head: last line may be cut; tail: first line may be cut
+    // 開頭：最後一行可能被截斷；結尾：第一行可能被截斷
     const from = isTail ? 1 : 0
     const to = isTail ? lines.length : lines.length - (headTruncated ? 1 : 0)
     for (let i = from; i < to; i++) {
@@ -93,7 +93,7 @@ async function parseSession(
       }
       if (!cwd && typeof o.cwd === 'string') cwd = o.cwd
       const t = extractTitle(o)
-      if (t) explicitTitle = t // keep the latest
+      if (t) explicitTitle = t // 保留最新的
       if (!firstUser && o.type === 'user' && !o.isMeta && !o.isSidechain) {
         const txt = userText(o.message?.content)
         if (txt) firstUser = txt
@@ -103,7 +103,7 @@ async function parseSession(
   scan(head, false)
   if (tail) scan(tail, true)
 
-  if (!firstUser && !explicitTitle) return null // empty session (no prompt yet)
+  if (!firstUser && !explicitTitle) return null // 空 session（尚無 prompt）
 
   return {
     id,
@@ -155,7 +155,7 @@ export async function deleteClaudeSession(id: string): Promise<void> {
     }
     await fs.rm(file, { force: true })
     cache.delete(file)
-    // sidecar folder (subagent transcripts / tool results) if present
+    // 附屬資料夾（subagent 對話紀錄 / 工具結果），若存在
     await fs.rm(resolve(ROOT, d, id), { recursive: true, force: true })
     return
   }
@@ -178,7 +178,7 @@ export async function loadClaudeTranscript(id: string): Promise<{ messages: Chat
       targetFile = f
       break
     } catch {
-      /* continue */
+      /* 繼續 */
     }
   }
   if (!targetFile) return { messages: [] }
@@ -202,7 +202,7 @@ export async function loadClaudeTranscript(id: string): Promise<{ messages: Chat
 
     if (o.type === 'user' && o.message?.role === 'user') {
       const content = o.message.content
-      // Skip pure tool_result user turns (mark matching tool calls done instead)
+      // 略過純 tool_result 的使用者回合（改為把對應的工具呼叫標記為完成）
       if (Array.isArray(content) && content.every((p: any) => p?.type === 'tool_result')) {
         for (const p of content) {
           markToolStatus(messages, p.tool_use_id, Boolean(p.is_error))
@@ -236,7 +236,7 @@ export async function loadClaudeTranscript(id: string): Promise<{ messages: Chat
       for (const p of parts) {
         if (!p) continue
         if (p.type === 'text' && typeof p.text === 'string' && p.text) {
-          // Claude JSONL records each content block in separate assistant lines sharing message.id
+          // Claude JSONL 會把每個 content block 記錄在各自的 assistant 行，彼此共用 message.id
           if (!entry.text) entry.text = p.text
           else if (!entry.text.endsWith(p.text)) entry.text += (entry.text ? '\n\n' : '') + p.text
         } else if (p.type === 'thinking' && typeof p.thinking === 'string' && p.thinking.trim()) {
@@ -272,7 +272,7 @@ function extractClaudeUserText(content: unknown): string | undefined {
   }
   text = text.trim()
   if (!text || text.startsWith('<local-command') || text.startsWith('<command-name>') || text.startsWith('Caveat:')) {
-    // Extract slash command invocation if wrapped in `<command-name>/foo</command-name>`
+    // 若被包在 `<command-name>/foo</command-name>` 中，取出 slash 指令
     const cmdMatch = text.match(/<command-name>([^<]+)<\/command-name>/)
     const argsMatch = text.match(/<command-args>([\s\S]*?)<\/command-args>/)
     if (cmdMatch) {

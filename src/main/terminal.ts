@@ -27,37 +27,64 @@ async function launchInSystemTerminal(cmdLine: string, cwd?: string): Promise<vo
     return
   }
 
+  const cdAndRun = `cd -- ${shQuote(dir)} && ${cmdLine}`
+
   if (process.platform === 'darwin') {
-    const escapedDir = dir.replace(/'/g, "'\\''")
-    const script = `tell application "Terminal"
+    // Terminal.app 會在指令執行後保持 shell 開啟。腳本會嵌入 AppleScript 的字串常值中，
+    // 因此要跳脫反斜線與雙引號。
+    const asString = cdAndRun.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    const osa = `tell application "Terminal"
   activate
-  do script "cd '${escapedDir}' && ${cmdLine}"
+  do script "${asString}"
 end tell`
-    spawn('osascript', ['-e', script], { detached: true, stdio: 'ignore' }).unref()
+    spawn('osascript', ['-e', osa], { detached: true, stdio: 'ignore' }).unref()
     return
   }
 
-  // Linux: probe common desktop terminal emulators
+  // Linux：逐一嘗試桌面終端機模擬器。每個終端機都以獨立的 argv 項目接收指令
+  // （絕不使用單一需經 shell 分割的字串），並使用該終端機自己的「執行此指令」語法。
   const env = await getShellEnv()
-  const linuxTerms: [string, string[]][] = [
-    ['x-terminal-emulator', ['-e', 'bash', '-ilc', `cd "${dir.replace(/"/g, '\\"')}" && ${cmdLine}; exec bash`]],
-    ['gnome-terminal', ['--', 'bash', '-ilc', `cd "${dir.replace(/"/g, '\\"')}" && ${cmdLine}; exec bash`]],
-    ['konsole', ['--workdir', dir, '-e', 'bash', '-ilc', `${cmdLine}; exec bash`]],
-    ['xfce4-terminal', ['--working-directory', dir, '-e', `bash -ilc '${cmdLine}; exec bash'`]],
-    ['xterm', ['-e', `cd "${dir.replace(/"/g, '\\"')}" && ${cmdLine}; exec bash`]]
-  ]
+  // 指令結束後保持互動式 shell 開啟。
+  const run = ['bash', '-ilc', `${cdAndRun}; exec "\${SHELL:-bash}" -l`]
+  const terms: Record<string, string[]> = {
+    'gnome-terminal': ['--working-directory', dir, '--', ...run],
+    ptyxis: ['--new-window', '--working-directory', dir, '--', ...run],
+    konsole: ['--workdir', dir, '-e', ...run],
+    'xfce4-terminal': ['--working-directory', dir, '-x', ...run],
+    kitty: ['--directory', dir, ...run],
+    alacritty: ['--working-directory', dir, '-e', ...run],
+    wezterm: ['start', '--cwd', dir, '--', ...run],
+    // Debian 規範：`-e` 必須放在最後，其後所有內容都是指令與其參數。
+    'x-terminal-emulator': ['-e', ...run],
+    xterm: ['-e', ...run]
+  }
+  // 優先使用桌面環境自己的終端機，其餘依序嘗試。
+  const desktop = (env.XDG_CURRENT_DESKTOP || '').toLowerCase()
+  const preferred = desktop.includes('kde')
+    ? ['konsole']
+    : desktop.includes('xfce')
+      ? ['xfce4-terminal']
+      : desktop.includes('gnome') || desktop.includes('unity')
+        ? ['ptyxis', 'gnome-terminal']
+        : []
+  const order = [...preferred, ...Object.keys(terms).filter((t) => !preferred.includes(t))]
   const pathDirs = (env.PATH || '/usr/bin:/bin').split(':')
-  for (const [bin, tArgs] of linuxTerms) {
+  for (const bin of order) {
     if (pathDirs.some((d) => existsSync(`${d}/${bin}`))) {
-      spawn(bin, tArgs, { cwd: dir, env: env as NodeJS.ProcessEnv, detached: true, stdio: 'ignore' }).unref()
+      spawn(bin, terms[bin], { cwd: dir, env: env as NodeJS.ProcessEnv, detached: true, stdio: 'ignore' }).unref()
       return
     }
   }
 }
 
+/** 把字串加上引號，成為單一 POSIX shell 字詞。 */
+function shQuote(s: string): string {
+  return `'${s.replace(/'/g, "'\\''")}'`
+}
+
 /**
- * Launch the session inside the user's native OS terminal (Windows Terminal / cmd, macOS Terminal, Linux terminal)
- * as an escape hatch for interactive TUI commands like `/doctor` or `/mcp`.
+ * 在使用者的系統原生終端機（Windows Terminal / cmd、macOS Terminal、Linux 終端機）中開啟 session，
+ * 作為 `/doctor`、`/mcp` 這類互動式 TUI 指令的替代方案。
  */
 export async function openInSystemTerminal(
   provider: ProviderId,
@@ -72,7 +99,7 @@ export async function openInSystemTerminal(
   await launchInSystemTerminal(cmdParts.join(' '), cwd)
 }
 
-/** Launch an official CLI subcommand inside the user's native OS terminal. */
+/** 在使用者的系統原生終端機中執行官方 CLI 子指令。 */
 export async function openCommandInSystemTerminal(
   provider: ProviderId,
   args: string[],

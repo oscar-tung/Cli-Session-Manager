@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>CLI Session Manager</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#2E323A" />
+      <stop offset="0.55" stop-color="#232529" />
+      <stop offset="1" stop-color="#191B1F" />
+    </linearGradient>
+    <linearGradient id="chev" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" />
+      <stop offset="1" stop-color="#D8DDE7" />
+    </linearGradient>
+  </defs>
+
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#bg)" />
+  <rect x="34" y="34" width="956" height="956" rx="222" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="4" />
+
+  <path d="M252 352 L424 512 L252 672" fill="none" stroke="#F1F4F9" stroke-width="68"
+        stroke-linecap="round" stroke-linejoin="round" />
+
+  <g stroke-width="56" stroke-linecap="round">
+    <line x1="532" y1="368" x2="772" y2="368" stroke="#E08A6B" />
+    <line x1="532" y1="464" x2="722" y2="464" stroke="#6BA0F7" />
+    <line x1="532" y1="560" x2="772" y2="560" stroke="#34C39E" />
+    <line x1="532" y1="656" x2="692" y2="656" stroke="#AC97F8" />
+  </g>
+</svg>

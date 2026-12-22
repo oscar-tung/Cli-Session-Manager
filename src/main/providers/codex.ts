@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
+import { codexHome } from '../cliPaths'
 import { summarizeToolArgs } from '../toolSummary'
 
 const UUID_EXACT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -9,12 +9,11 @@ const UUID_TAIL = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const HEAD_BYTES = 512 * 1024
 
 function sessionsRoot(): string {
-  const base = process.env.CODEX_HOME || join(homedir(), '.codex')
-  return join(base, 'sessions')
+  return join(codexHome(), 'sessions')
 }
 
 const cache = new Map<string, { mtimeMs: number; size: number; info: SessionInfo | null }>()
-/** id -> absolute file path for fast deletion */
+/** id -> 絕對檔案路徑，用於快速刪除 */
 const fileIndex = new Map<string, string>()
 
 async function collectJsonl(dir: string, out: string[]): Promise<void> {

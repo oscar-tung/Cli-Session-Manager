@@ -1,7 +1,7 @@
 {
   "name": "cli-session-manager",
   "productName": "CLI Session Manager",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Desktop UI to browse, resume and delete Claude Code / Antigravity / Codex / OpenCode CLI sessions",
   "author": "oscar-tung <oscar-tung@users.noreply.github.com>",
   "homepage": "https://github.com/oscar-tung/CliSessionManager",
@@ -11,19 +11,28 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icons.ps1",
     "start": "electron-vite preview",
     "dist": "electron-vite build && electron-builder",
+    "pack:win": "electron-vite build && electron-builder --win --dir",
     "dist:win": "electron-vite build && electron-builder --win",
     "dist:mac": "electron-vite build && electron-builder --mac",
     "dist:linux": "electron-vite build && electron-builder --linux"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.8.0",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "immer": "^11.2.15",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.4",
+    "zustand": "^5.1.0"
   },
   "dependencies": {
     "marked": "^18.4.2"

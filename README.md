@@ -28,6 +28,7 @@
 
 - **單一展開式 AI 切換器**：將多個 AI 收合為側欄單一區塊，點擊展開切換（Claude Code / Antigravity / Codex / OpenCode），窄視窗縮放不擠壓破版，並顯示安裝狀態與版本。
 - **多 Session 並存**：同時開啟多個對話並在背景執行，切換 AI 與對話不中斷。
+- **連續下指令**：AI 回覆中仍可繼續輸入，訊息會排隊並在回覆完成後自動送出（比照 Claude Code CLI）；`Esc` 中斷時排隊內容會退回輸入框。
 - **互動式工具權限確認卡片**：支援允許一次 / 總是允許 / 拒絕（快捷鍵 `Y` / `Enter` 允許、`N` / `Esc` 拒絕），透過 `agy acp`、`opencode acp` 與 Claude 雙向 `stream-json` 控制協議處理授權，不因需要確認權限而中斷。
 - **動態模型與思考強度**：自動讀取各帳號實際可用模型，支援 Antigravity **Orchestrator（Planner + Executor 雙模型與各自思考強度）**。
 - **原生 `/` 指令與 Skills**：支援 `/model`、`/mode`、`/effort`、`/mcp`（清單、狀態檢查、驗證、啟用/停用與移除）以及自訂 Skills。
@@ -90,16 +91,29 @@ curl -fsSL https://raw.githubusercontent.com/oscar-tung/CliSessionManager/main/s
 - 需由使用者在本機自行安裝並登入對應的官方 CLI（`claude`、`agy`、`codex`、`opencode`），且執行檔位於 `PATH` 中。
 - 本程式僅在個人本機環境透過官方 CLI 執行檔（ACP / headless / subcommand 模式）進行互動，**不**擷取或代理轉發認證 Token，僅供個人本機開發使用。
 
-## 從原始碼建置
+## 快捷鍵
 
-需要 Node.js 22.5+（支援內建 `node:sqlite`）：
+macOS 上 `Ctrl` 改為 `Cmd`。
+
+| 按鍵 | 功能 |
+|---|---|
+| `Enter` / `Shift+Enter` | 送出 / 換行 |
+| `Ctrl+N` | 開新對話 |
+| `Shift+Tab` | 切換執行模式（例如一般 / 自動接受 / 規劃） |
+| `Esc` | 中斷 AI 回覆、關閉選單或面板 |
+| `↑`（輸入框為空時） | 把排隊中的訊息拉回輸入框編輯 |
+| `Y` / `Enter`、`N` / `Esc` | 權限確認卡片：允許 / 拒絕 |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 放大 / 縮小 / 重設對話字級 |
+| `/` | 開啟指令選單（輸入 `/help` 看全部指令） |
+
+## 從原始碼建置
 
 ```bash
 npm install
-npm run dev        # 開發模式
-npm run build      # 建置
-npm run dist:win   # 打包 Windows（macOS: dist:mac / Linux: dist:linux）
+npm run dev
 ```
+
+開發、打包與發佈流程請見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)，程式架構請見 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## License
 

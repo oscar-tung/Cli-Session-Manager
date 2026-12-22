@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
 import { resolveCliBinary } from '../cliDetect'
+import { agyDir } from '../cliPaths'
 import { getShellEnv } from '../shellEnv'
 import { summarizeToolArgs } from '../toolSummary'
 
@@ -58,7 +58,7 @@ export async function listAgySessions(knownCwd: Record<string, string>): Promise
 const agyCwdCache = new Map<string, string>()
 async function sniffAgyCwd(id: string): Promise<string | undefined> {
   if (agyCwdCache.has(id)) return agyCwdCache.get(id)
-  const file = join(homedir(), '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs', 'transcript.jsonl')
+  const file = join(agyDir(), 'brain', id, '.system_generated', 'logs', 'transcript.jsonl')
   try {
     const fh = await fs.open(file, 'r')
     try {
@@ -75,7 +75,7 @@ async function sniffAgyCwd(id: string): Promise<string | undefined> {
       await fh.close()
     }
   } catch {
-    /* ignore */
+    /* 忽略 */
   }
   return undefined
 }
@@ -87,7 +87,7 @@ export async function deleteAgySession(id: string): Promise<void> {
 }
 
 export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMessage[]; cwd?: string }> {
-  const logsDir = join(homedir(), '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs')
+  const logsDir = join(agyDir(), 'brain', id, '.system_generated', 'logs')
   let raw = ''
   try {
     raw = await fs.readFile(join(logsDir, 'transcript.jsonl'), 'utf8')

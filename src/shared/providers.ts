@@ -25,7 +25,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
   agy: {
     id: 'agy',
     name: 'Antigravity',
-    defaultMode: 'default',
+    defaultMode: 'auto',
     installHint: '請安裝 Google Antigravity CLI 並確認 agy 已加入 PATH',
     resumeArgs: (id) => ['--conversation', id],
     supportsAgentsCmd: true,

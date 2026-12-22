@@ -1,0 +1,322 @@
+import { useEffect, useRef } from 'react'
+import type { OrchestratorSelection } from '../../../shared/types'
+import { commitOrchestratorSelection, updateOrchDraftField } from '../actions/drawer'
+import { chooseDrawerChoice, handleDrawerAction, moveDrawerSelection } from '../actions/drawerInput'
+import { focusComposer } from '../lib/composer'
+import { formatOrchSummary, resolveOrchSelection, shortModelName } from '../lib/util'
+import {
+  closeDrawer,
+  getState,
+  selectActiveChat,
+  useStore,
+  type ChatViewState,
+  type DrawerBody,
+  type DrawerState
+} from '../store'
+
+/** 停靠在輸入框上方的 CLI 風格面板（選擇器與資訊面板）。 */
+export function Drawer() {
+  const d = useStore((s) => s.drawer)
+  const c = useStore(selectActiveChat)
+  const ref = useRef<HTMLDivElement>(null)
+  const open = Boolean(d && c && d.chatKey === c.key)
+
+  // 用方向鍵移動時，讓反白的列保持在可見範圍內。
+  useEffect(() => {
+    ref.current?.querySelector('.cli-menu-row.sel')?.scrollIntoView({ block: 'nearest' })
+  }, [d?.index, d?.id])
+
+  if (!open || !d || !c) return <div id="cli-drawer" className="cli-drawer" hidden />
+
+  // 點擊面板內部時焦點留在輸入框，讓打字與方向鍵繼續有效。
+  const afterClick = () => focusComposer()
+
+  return (
+    <div id="cli-drawer" className="cli-drawer" ref={ref}>
+      <div className="drawer-head">
+        <div className="drawer-head-text">
+          <div className="drawer-title">{d.title}</div>
+          {d.sub && <div className="drawer-sub">{d.sub}</div>}
+        </div>
+        <button
+          type="button"
+          className="drawer-close"
+          title="關閉 (Esc)"
+          onClick={() => {
+            closeDrawer()
+            afterClick()
+          }}
+        >
+          ✕
+        </button>
+      </div>
+      <div className="drawer-body" onClick={afterClick}>
+        <DrawerContent d={d} c={c} />
+      </div>
+      <div className="drawer-foot">
+        <span>{footHint(d)}</span>
+        {d.actions && d.actions.length > 0 && (
+          <div className="drawer-actions">
+            {d.actions.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className={`drawer-btn${a.primary ? ' primary' : ''}`}
+                data-drawer-act={a.id}
+                onClick={() => {
+                  void handleDrawerAction(a.id)
+                  afterClick()
+                }}
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function footHint(d: DrawerState): string {
+  if (d.loading) return 'Esc 關閉'
+  if (d.kind === 'orchestrator' && d.orchDraft) return 'Tab 切換欄位 · ←→ 調整 · Enter 套用 · Esc 關閉'
+  if (d.kind === 'picker' && d.choices) {
+    const hasOrch = Boolean(getState().capabilities[getState().provider]?.orchestrator)
+    if (d.pickerKind === 'model' && d.choices[d.index]?.value === 'orchestrator' && hasOrch) {
+      return '↑↓ 移動 · Tab 欄位 · ←→ 調整 · Enter 確認 · Esc 關閉'
+    }
+    return `↑↓ 移動 · Enter 確認 · Esc ${d.pickerKind === 'mcp-action' || d.pickerKind === 'plugin-action' ? '返回' : '關閉'}`
+  }
+  return 'Esc 關閉'
+}
+
+function DrawerContent({ d, c }: { d: DrawerState; c: ChatViewState }) {
+  const cap = useStore((s) => s.capabilities[c.provider])
+  if (d.loading) return <div className="drawer-note">載入中…</div>
+  if (d.kind === 'orchestrator' && d.orchDraft) {
+    return <OrchPanel c={c} draft={d.orchDraft} activeField={d.orchField ?? 0} showConfirm={false} />
+  }
+  if (d.kind === 'picker' && d.choices) {
+    const oc = cap?.orchestrator
+    return (
+      <>
+        {d.choices.map((ch, i) => {
+          const sel = i === d.index
+          const isOrch = d.pickerKind === 'model' && ch.value === 'orchestrator' && Boolean(oc)
+          const choose = () => {
+            // 選取 Orchestrator 列時先展開其設定；再點一次才套用。
+            if (isOrch && !sel) moveDrawerSelection(i)
+            else void chooseDrawerChoice(c, i)
+          }
+          if (isOrch && sel) {
+            return (
+              <div key={i} className="cli-menu-row sel has-orch" data-pick-idx={i}>
+                <div className="cli-menu-row-head" onClick={choose}>
+                  <span className="m-cursor">❯</span>
+                  <span className="m-num">{i + 1}.</span>
+                  <span className="m-label">{ch.label}</span>
+                  {ch.active && <span className="m-check">✔</span>}
+                  {ch.description && <span className="m-desc">{ch.description}</span>}
+                </div>
+                <OrchPanel
+                  c={c}
+                  draft={d.orchDraft ?? resolveOrchSelection(cap, c.orchestrator)}
+                  activeField={d.orchField ?? 0}
+                  showConfirm
+                />
+              </div>
+            )
+          }
+          const desc = isOrch ? formatOrchSummary(cap, resolveOrchSelection(cap, c.orchestrator), true) : ch.description
+          return (
+            <div key={i} className={`cli-menu-row${sel ? ' sel' : ''}`} data-pick-idx={i} onClick={choose}>
+              <span className="m-cursor">{sel ? '❯' : ''}</span>
+              <span className="m-num">{i + 1}.</span>
+              <span className="m-label">{ch.label}</span>
+              {ch.active && <span className="m-check">✔</span>}
+              {desc && <span className="m-desc">{desc}</span>}
+            </div>
+          )
+        })}
+      </>
+    )
+  }
+  return d.body ? <InfoBody body={d.body} /> : null
+}
+
+function KvGrid({ rows }: { rows: [string, string][] }) {
+  return (
+    <div className="kv-grid">
+      {rows.map(([k, v]) => (
+        <KvRow key={k} k={k} v={v} />
+      ))}
+    </div>
+  )
+}
+
+function KvRow({ k, v }: { k: string; v: string }) {
+  return (
+    <>
+      <div className="kv-k">{k}</div>
+      <div className="kv-v">{v}</div>
+    </>
+  )
+}
+
+function InfoBody({ body }: { body: DrawerBody }) {
+  switch (body.type) {
+    case 'pre':
+      return <pre className="drawer-pre">{body.text}</pre>
+    case 'note':
+      return <div className="drawer-note">{body.text}</div>
+    case 'kv':
+      return (
+        <>
+          <KvGrid rows={body.rows} />
+          {body.raw && (
+            <pre className="drawer-pre" style={{ marginTop: 8 }}>
+              {body.raw}
+            </pre>
+          )}
+        </>
+      )
+    case 'usage': {
+      const { info } = body
+      let main: React.ReactNode
+      if (info.quotas && info.quotas.length > 0) {
+        main = (
+          <div className="usage-grid">
+            {info.quotas.map((q, i) => (
+              <div key={i} className="usage-row">
+                <div className="usage-row-top">
+                  <span className="usage-name">
+                    {q.group} · {q.window}
+                  </span>
+                  <span className="usage-meta">
+                    {q.statusText}
+                    {q.resetAt ? ` · 重置：${new Date(q.resetAt).toLocaleString('zh-TW')}` : ''}
+                  </span>
+                </div>
+                {q.percent !== undefined && (
+                  <div className="usage-bar-track">
+                    <div
+                      className={`usage-bar-fill${q.percent <= 15 ? ' low' : ''}`}
+                      style={{ width: `${Math.max(0, Math.min(100, q.percent))}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )
+      } else if (info.account && Object.keys(info.account).length > 0) {
+        main = <KvGrid rows={Object.entries(info.account)} />
+      } else {
+        main = <pre className="drawer-pre">{info.raw || '無額度資料'}</pre>
+      }
+      return (
+        <>
+          {main}
+          <div className="usage-foot">
+            目前對話：{body.userTurns} 輪提問 · {body.toolCalls} 次工具呼叫
+          </div>
+        </>
+      )
+    }
+  }
+}
+
+// ---------------------------------------------------------------- orchestrator 設定（agy）
+function OrchOptions(props: {
+  c: ChatViewState
+  field: 0 | 1 | 2 | 3
+  options: { value: string; label: string }[]
+  selected: string
+}) {
+  return (
+    <>
+      {props.options.map((opt) => {
+        const sel = opt.value === props.selected
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            className={`orch-opt${sel ? ' selected' : ''}`}
+            onClick={(ev) => {
+              ev.stopPropagation()
+              updateOrchDraftField(props.c, props.field, opt.value)
+              focusComposer()
+            }}
+          >
+            {sel ? `[${opt.label}]` : opt.label}
+          </button>
+        )
+      })}
+    </>
+  )
+}
+
+function OrchPanel(props: { c: ChatViewState; draft: OrchestratorSelection; activeField: number; showConfirm: boolean }) {
+  const { c, draft, activeField } = props
+  const cap = useStore((s) => s.capabilities[c.provider])
+  const oc = cap?.orchestrator
+  if (!oc) return null
+  const pModel = oc.planners.find((x) => x.id === draft.plannerModel) ?? oc.planners[0]
+  const eModel = oc.executors.find((x) => x.id === draft.executorModel) ?? oc.executors[0]
+  const efforts = (list?: string[]) => (list ?? []).map((e) => ({ value: e, label: e }))
+  const field = (idx: number) => `orch-field${activeField === idx ? ' active' : ''}`
+
+  return (
+    <div className="cli-orch-panel" onClick={(ev) => ev.stopPropagation()}>
+      <div className="orch-line">
+        <div className={field(0)}>
+          <span className="orch-role">Planner:</span>
+          <OrchOptions
+            c={c}
+            field={0}
+            options={oc.planners.map((m) => ({ value: m.id, label: shortModelName(cap, m.id) }))}
+            selected={draft.plannerModel}
+          />
+        </div>
+        {(pModel?.efforts?.length ?? 0) > 0 && (
+          <div className={field(1)}>
+            <span className="orch-effort-lbl">Effort:</span>
+            <OrchOptions c={c} field={1} options={efforts(pModel?.efforts)} selected={draft.plannerEffort} />
+          </div>
+        )}
+      </div>
+      <div className="orch-line">
+        <div className={field(2)}>
+          <span className="orch-role">Executor:</span>
+          <OrchOptions
+            c={c}
+            field={2}
+            options={oc.executors.map((m) => ({ value: m.id, label: shortModelName(cap, m.id) }))}
+            selected={draft.executorModel}
+          />
+        </div>
+        {(eModel?.efforts?.length ?? 0) > 0 && (
+          <div className={field(3)}>
+            <span className="orch-effort-lbl">Effort:</span>
+            <OrchOptions c={c} field={3} options={efforts(eModel?.efforts)} selected={draft.executorEffort} />
+          </div>
+        )}
+      </div>
+      {props.showConfirm && (
+        <div className="orch-actions">
+          <button
+            type="button"
+            className="orch-confirm"
+            onClick={() => {
+              commitOrchestratorSelection(c, draft)
+              focusComposer()
+            }}
+          >
+            確認 ↵
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

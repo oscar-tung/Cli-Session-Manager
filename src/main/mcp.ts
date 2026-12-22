@@ -1,7 +1,7 @@
 import type { McpRunResult, McpServerInfo, ProviderId } from '../shared/types'
 import { execCliCapture } from './cliExec'
 
-/** Run `<cli> mcp <args...>` through the official CLI binary (no shell, no console window). */
+/** 透過官方 CLI 執行檔執行 `<cli> mcp <args...>`（不經 shell、不開主控台視窗）。 */
 export function runMcp(provider: ProviderId, args: string[], cwd?: string, timeoutMs = 60000): Promise<McpRunResult> {
   return execCliCapture(provider, ['mcp', ...args], cwd, timeoutMs)
 }
@@ -32,7 +32,7 @@ export async function listMcp(
           return { servers, raw: j.output, code: 0 }
         }
       } catch {
-        /* fall through to text parsing */
+        /* 改用文字解析 */
       }
     }
   }
@@ -65,7 +65,7 @@ export async function listMcp(
       })
     }
   } else {
-    // Table: NAME  TYPE  STATUS  COMMAND/URL   (agy, codex text fallback)
+    // 表格：NAME  TYPE  STATUS  COMMAND/URL（agy、codex 的文字備援）
     const header = lines.findIndex((l) => /^\s*NAME\s+/i.test(l))
     if (header >= 0) {
       for (const line of lines.slice(header + 1)) {

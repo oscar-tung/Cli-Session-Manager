@@ -11,7 +11,7 @@ export interface ModelOption {
   id: string
   name: string
   description?: string
-  /** Supported effort levels for this specific model; empty/undefined means fixed reasoning (no effort selector). */
+  /** 此模型支援的思考強度等級；空值或 undefined 表示推理強度固定（不顯示強度選單）。 */
   efforts?: string[]
   defaultEffort?: string
   isOrchestrator?: boolean
@@ -182,7 +182,7 @@ export interface PermissionRequestPayload {
 }
 
 export type StreamEvent =
-  | { type: 'session'; key: string; sessionId: string; model?: string; skills?: string[] }
+  | { type: 'session'; key: string; sessionId: string; model?: string; mode?: string; skills?: string[] }
   | { type: 'text_delta'; key: string; delta: string }
   | { type: 'thinking_delta'; key: string; delta: string }
   | { type: 'tool_start'; key: string; id: string; name: string; summary?: string }
@@ -217,7 +217,7 @@ export interface Api {
   homeDir: string
   platform: NodeJS.Platform
   checkClis(force?: boolean): Promise<Record<ProviderId, CliStatus>>
-  getCapabilities(provider: ProviderId): Promise<ProviderCapabilities>
+  getCapabilities(provider: ProviderId, cwd?: string): Promise<ProviderCapabilities>
   mcpList(provider: ProviderId, cwd?: string): Promise<{ servers: McpServerInfo[]; raw: string; code: number }>
   mcpRun(provider: ProviderId, args: string[], cwd?: string): Promise<McpRunResult>
   runCliCommand(provider: ProviderId, args: string[], cwd?: string): Promise<McpRunResult>

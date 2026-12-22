@@ -1,20 +1,17 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ChatMessage, SessionInfo, ToolCallItem } from '../../shared/types'
 import { resolveCliBinary } from '../cliDetect'
+import { opencodeDataDir } from '../cliPaths'
 import { getShellEnv } from '../shellEnv'
 import { summarizeToolArgs } from '../toolSummary'
 
 export const OPENCODE_ID = /^[0-9A-Za-z_-]{4,80}$/
 
 export function opencodeDbPath(): string {
-  if (process.env.XDG_DATA_HOME) {
-    return join(process.env.XDG_DATA_HOME, 'opencode', 'opencode.db')
-  }
-  return join(homedir(), '.local', 'share', 'opencode', 'opencode.db')
+  return join(opencodeDataDir(), 'opencode.db')
 }
 
 export async function listOpencodeSessions(): Promise<SessionInfo[]> {
@@ -86,7 +83,7 @@ export async function loadOpencodeTranscript(id: string): Promise<{ messages: Ch
         | undefined
       if (typeof sRow?.directory === 'string' && sRow.directory) cwd = sRow.directory
     } catch {
-      /* ignore */
+      /* 忽略 */
     }
 
     const msgRows = db

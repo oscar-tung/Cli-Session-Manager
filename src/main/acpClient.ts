@@ -9,6 +9,7 @@ import type {
 } from '../shared/types'
 import pkg from '../../package.json'
 import { resolveCliBinary } from './cliDetect'
+import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { summarizeToolArgs } from './toolSummary'
 
@@ -38,11 +39,11 @@ export class AcpClient {
 
   /** key -> ACP sessionId */
   private keySessions = new Map<string, string>()
-  /** ACP sessionId -> currently active key */
+  /** ACP sessionId -> 目前使用中的 key */
   private sessionToKey = new Map<string, string>()
-  /** keys currently executing session/prompt */
+  /** 正在執行 session/prompt 的 key */
   private activeKeys = new Map<string, ActiveKeyState>()
-  /** requestId -> pending permission RPC info */
+  /** requestId -> 待回覆的權限 RPC 資訊 */
   private pendingPerms = new Map<string, PendingPermission>()
 
   constructor(
@@ -94,7 +95,7 @@ export class AcpClient {
     })
 
     child.stderr?.on('data', () => {
-      // ACP server may log diagnostics to stderr; ignore unless process crashes
+      // ACP server 可能把診斷訊息寫到 stderr；除非程序崩潰否則忽略
     })
 
     child.on('error', (err) => {
@@ -158,7 +159,7 @@ export class AcpClient {
     try {
       this.sendRaw({ jsonrpc: '2.0', method, params })
     } catch {
-      // ignore if process already gone
+      // 程序已結束時忽略
     }
   }
 
@@ -166,7 +167,7 @@ export class AcpClient {
     try {
       this.sendRaw({ jsonrpc: '2.0', id, result })
     } catch {
-      // ignore if process already gone
+      // 程序已結束時忽略
     }
   }
 
@@ -178,7 +179,7 @@ export class AcpClient {
       return
     }
 
-    // Response to our outgoing JSON-RPC request
+    // 我們送出的 JSON-RPC 請求的回應
     if (msg.id !== undefined && !msg.method) {
       const pending = this.pendingRpc.get(Number(msg.id))
       if (!pending) return
@@ -191,7 +192,7 @@ export class AcpClient {
       return
     }
 
-    // Server-initiated request (e.g. session/request_permission)
+    // server 發起的請求（例如 session/request_permission）
     if (msg.id !== undefined && msg.method) {
       if (msg.method === 'session/request_permission') {
         this.handlePermissionRequest(msg.id, msg.params)
@@ -201,7 +202,7 @@ export class AcpClient {
       return
     }
 
-    // Server notification
+    // server 通知
     if (msg.method === 'session/update' && msg.params) {
       this.handleSessionUpdate(msg.params)
     }
@@ -302,21 +303,26 @@ export class AcpClient {
 
     const cwd = o.cwd && existsSync(o.cwd) ? o.cwd : homedir()
     let sessionId = this.keySessions.get(key) || (o.resumeId ? o.resumeId : undefined)
+    let acpDefaultMode: string | undefined
 
     if (!sessionId) {
       const res = await this.request('session/new', { cwd, mcpServers: [] })
       sessionId = String(res?.sessionId || '')
+      if (typeof res?.modes?.currentModeId === 'string') acpDefaultMode = res.modes.currentModeId
     } else if (!this.keySessions.has(key) && o.resumeId) {
       try {
-        await this.request('session/resume', { sessionId: o.resumeId, cwd, mcpServers: [] })
+        const res = await this.request('session/resume', { sessionId: o.resumeId, cwd, mcpServers: [] })
         sessionId = o.resumeId
+        if (typeof res?.modes?.currentModeId === 'string') acpDefaultMode = res.modes.currentModeId
       } catch {
         try {
-          await this.request('session/load', { sessionId: o.resumeId, cwd, mcpServers: [] })
+          const res = await this.request('session/load', { sessionId: o.resumeId, cwd, mcpServers: [] })
           sessionId = o.resumeId
+          if (typeof res?.modes?.currentModeId === 'string') acpDefaultMode = res.modes.currentModeId
         } catch {
           const res = await this.request('session/new', { cwd, mcpServers: [] })
           sessionId = String(res?.sessionId || '')
+          if (typeof res?.modes?.currentModeId === 'string') acpDefaultMode = res.modes.currentModeId
         }
       }
     }
@@ -332,7 +338,7 @@ export class AcpClient {
     const state: ActiveKeyState = { sessionId }
     this.activeKeys.set(key, state)
 
-    this.emit({ type: 'session', key, sessionId, model: o.model })
+    this.emit({ type: 'session', key, sessionId, model: o.model, mode: o.mode || acpDefaultMode })
 
     if (o.mode) {
       try {
@@ -341,7 +347,7 @@ export class AcpClient {
         try {
           await this.request('session/set_config_option', { sessionId, configId: 'mode', value: o.mode })
         } catch {
-          // ignore unsupported mode error
+          // 忽略不支援 mode 的錯誤
         }
       }
     }
@@ -352,7 +358,7 @@ export class AcpClient {
         try {
           await this.request('session/set_config_option', { sessionId, configId: 'model', value: o.model })
         } catch {
-          // ignore unsupported model error
+          // 忽略不支援 model 的錯誤
         }
       }
     }
@@ -364,7 +370,7 @@ export class AcpClient {
           value: o.effort
         })
       } catch {
-        // ignore unsupported config option
+        // 忽略不支援的設定選項
       }
     }
 
@@ -434,11 +440,7 @@ export class AcpClient {
 
   shutdown(): void {
     if (this.proc) {
-      try {
-        this.proc.kill()
-      } catch {
-        // ignore
-      }
+      void killTree(this.proc)
       this.proc = null
       this.initPromise = null
     }

@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ModeOption, ModelOption, OrchestratorConfig, ProviderCapabilities, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
+import { agyDir as agyCliDir, claudeDir, codexHome as codexHomeDir, opencodeConfigDir, opencodeStateDir } from './cliPaths'
 import { getShellEnv } from './shellEnv'
 
 const CLAUDE_MODES: ModeOption[] = [
@@ -16,7 +17,6 @@ const CLAUDE_MODES: ModeOption[] = [
 ]
 
 const AGY_MODES: ModeOption[] = [
-  { id: 'default', name: 'default', description: '執行指令與高風險操作前先詢問權限' },
   { id: 'auto', name: 'auto', description: '自動執行工具與程式碼修改' },
   { id: 'accept-edits', name: 'accept-edits', description: '自動接受檔案編輯' },
   { id: 'plan', name: 'plan', description: '先進行調查與規劃，不直接修改' }
@@ -33,35 +33,64 @@ const OPENCODE_MODES: ModeOption[] = [
   { id: 'plan', name: 'plan', description: '唯讀規劃模式，先分析與規劃不直接修改檔案' }
 ]
 
-export async function getProviderCapabilities(provider: ProviderId): Promise<ProviderCapabilities> {
-  if (provider === 'claude') return loadClaudeCapabilities()
+export async function getProviderCapabilities(provider: ProviderId, cwd?: string): Promise<ProviderCapabilities> {
+  if (provider === 'claude') return loadClaudeCapabilities(cwd)
   if (provider === 'agy') return loadAgyCapabilities()
-  if (provider === 'opencode') return loadOpencodeCapabilities()
+  if (provider === 'opencode') return loadOpencodeCapabilities(cwd)
   return loadCodexCapabilities()
 }
 
-// ================================================================ Claude Code (reads ~/.claude/cache/model-catalog + settings.json)
-async function loadClaudeCapabilities(): Promise<ProviderCapabilities> {
+// ================================================================ Claude Code（讀取 ~/.claude/cache/model-catalog 與 settings.json）
+async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilities> {
   const home = homedir()
   let defaultModel: string | undefined
-  let defaultMode: string | undefined = 'default'
+  let defaultMode: string | undefined
   let defaultEffort: string | undefined
 
-  try {
-    const settings = JSON.parse(await fs.readFile(join(home, '.claude', 'settings.json'), 'utf8'))
-    if (typeof settings.model === 'string') defaultModel = settings.model
-    if (typeof settings.defaultMode === 'string') defaultMode = settings.defaultMode
-  } catch {
-    /* ignore */
+  const claudeSettingsPaths: string[] = []
+  if (cwd && existsSync(cwd)) {
+    claudeSettingsPaths.push(join(cwd, '.claude', 'settings.local.json'), join(cwd, '.claude', 'settings.json'))
   }
+  claudeSettingsPaths.push(join(claudeDir(), 'settings.json'))
+
+  for (const cfgPath of claudeSettingsPaths) {
+    try {
+      const settings = JSON.parse(await fs.readFile(cfgPath, 'utf8'))
+      if (!defaultModel && typeof settings.model === 'string' && settings.model.trim()) {
+        defaultModel = settings.model.trim()
+      }
+      const permMode =
+        typeof settings.permissions?.defaultMode === 'string'
+          ? settings.permissions.defaultMode.trim()
+          : typeof settings.defaultMode === 'string'
+            ? settings.defaultMode.trim()
+            : ''
+      if (!defaultMode && permMode) {
+        defaultMode = permMode
+      }
+    } catch {
+      /* 忽略 */
+    }
+  }
+  if (!defaultMode) {
+    try {
+      const claudeJson = JSON.parse(await fs.readFile(join(home, '.claude.json'), 'utf8'))
+      if (claudeJson?.autoDefaultNoticeOnAccount === true && claudeJson?.autoModeOptOut !== true) {
+        defaultMode = 'auto'
+      }
+    } catch {
+      /* 忽略 */
+    }
+  }
+  if (!defaultMode) defaultMode = 'default'
 
   const models: ModelOption[] = []
   const seen = new Set<string>()
-  const catalogDir = join(home, '.claude', 'cache', 'model-catalog')
+  const catalogDir = join(claudeDir(), 'cache', 'model-catalog')
 
   try {
     const files = await fs.readdir(catalogDir)
-    // Prefer newest `-cc.json` (Claude Code surface), then `-ccd.json`
+    // 優先使用最新的 `-cc.json`（Claude Code 介面），其次是 `-ccd.json`
     const jsonFiles = files.filter((f) => f.endsWith('-cc.json') || f.endsWith('-ccd.json'))
     const scored: { file: string; fetchedAt: number; isCc: boolean }[] = []
     for (const f of jsonFiles) {
@@ -69,7 +98,7 @@ async function loadClaudeCapabilities(): Promise<ProviderCapabilities> {
         const raw = JSON.parse(await fs.readFile(join(catalogDir, f), 'utf8'))
         scored.push({ file: f, fetchedAt: Number(raw.fetchedAt) || 0, isCc: f.endsWith('-cc.json') })
       } catch {
-        /* ignore */
+        /* 忽略 */
       }
     }
     scored.sort((a, b) => b.fetchedAt - a.fetchedAt || Number(b.isCc) - Number(a.isCc))
@@ -103,7 +132,7 @@ async function loadClaudeCapabilities(): Promise<ProviderCapabilities> {
       }
     }
   } catch {
-    /* fallback below */
+    /* 使用下方的備援 */
   }
 
   if (models.length === 0) {
@@ -124,7 +153,7 @@ async function loadClaudeCapabilities(): Promise<ProviderCapabilities> {
   }
 }
 
-// ================================================================ Antigravity (`agy`)
+// ================================================================ Antigravity（`agy`）
 const EFFORT_ORDER = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
 let cachedAgyLiveModels: { at: number; models: ModelOption[] } | null = null
 
@@ -223,10 +252,9 @@ function parseAgyRoleSpec(
 }
 
 async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
-  const home = homedir()
-  const agyDir = join(home, '.gemini', 'antigravity-cli')
+  const agyDir = agyCliDir()
   let defaultModel: string | undefined
-  let defaultMode = 'default'
+  let defaultMode = 'auto'
   let defaultEffort: string | undefined
   let rawSettingsModel = ''
   let rawOrchPlanner: string | undefined
@@ -240,8 +268,14 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
       defaultModel = parsed.modelLabel
       if (parsed.effort) defaultEffort = parsed.effort
     }
-    if (typeof settings.mode === 'string' && settings.mode.trim()) {
-      defaultMode = settings.mode.trim()
+    const rawMode =
+      typeof settings.mode === 'string' && settings.mode.trim()
+        ? settings.mode.trim()
+        : typeof settings.defaultMode === 'string' && settings.defaultMode.trim()
+          ? settings.defaultMode.trim()
+          : ''
+    if (rawMode && AGY_MODES.some((m) => m.id === rawMode)) {
+      defaultMode = rawMode
     }
     if (typeof settings.orchestrator?.planner === 'string') {
       rawOrchPlanner = settings.orchestrator.planner
@@ -250,7 +284,7 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
       rawOrchExecutor = settings.orchestrator.executor
     }
   } catch {
-    /* ignore */
+    /* 忽略 */
   }
 
   const map = new Map<string, ModelOption>()
@@ -258,11 +292,11 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
     if (!map.has(m.id)) map.set(m.id, m)
   }
 
-  // 1) Prefer live `agy models` output directly from the user's account
+  // 1) 優先使用 `agy models` 即時輸出的使用者帳號模型
   const liveModels = await fetchAgyLiveModels()
   for (const m of liveModels) addModel(m)
 
-  // 2) Fallback known Antigravity models if `agy` is offline or not signed in
+  // 2) `agy` 離線或未登入時，改用已知的 Antigravity 模型清單
   if (map.size === 0) {
     const fallback: ModelOption[] = [
       {
@@ -301,7 +335,7 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
     for (const k of fallback) addModel(k)
   }
 
-  // 3) Also harvest any custom model IDs used in local agy transcripts (skip orchestrator variants)
+  // 3) 另外從本機 agy 對話紀錄收集用過的自訂模型 ID（略過 orchestrator 變體）
   try {
     const brainDir = join(agyDir, 'brain')
     const convs = await fs.readdir(brainDir)
@@ -330,14 +364,14 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
           await fh.close()
         }
       } catch {
-        /* ignore */
+        /* 忽略 */
       }
     }
   } catch {
-    /* ignore */
+    /* 忽略 */
   }
 
-  // 4) Group `gemini-pro-orchestrator*` into a single Orchestrator option with Planner + Executor roles
+  // 4) 把 `gemini-pro-orchestrator*` 合併成單一 Orchestrator 選項，含 Planner + Executor 兩個角色
   const allEntries = [...map.values()]
   const orchIds = allEntries.filter((m) => m.id.startsWith('gemini-pro-orchestrator')).map((m) => m.id)
   const regularModels = allEntries.filter((m) => !m.id.startsWith('gemini-pro-orchestrator'))
@@ -427,10 +461,10 @@ function parseAgyModelLabel(label: string): { modelLabel: string; effort?: strin
 
 // ================================================================ Codex CLI
 async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
-  const home = homedir()
-  const codexHome = process.env.CODEX_HOME || join(home, '.codex')
+  const codexHome = codexHomeDir()
   let defaultModel: string | undefined
   let defaultEffort: string | undefined
+  let defaultMode = 'full-auto'
 
   try {
     const toml = await fs.readFile(join(codexHome, 'config.toml'), 'utf8')
@@ -438,8 +472,17 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
     if (mm?.[1]) defaultModel = mm[1].trim()
     const em = toml.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m)
     if (em?.[1]) defaultEffort = em[1].trim()
+    const am = toml.match(/^\s*approval_policy\s*=\s*["']([^"']+)["']/m)
+    const sm = toml.match(/^\s*sandbox_mode\s*=\s*["']([^"']+)["']/m)
+    const approvalPolicy = am?.[1]?.trim()
+    const sandboxMode = sm?.[1]?.trim()
+    if (approvalPolicy === 'never' && sandboxMode === 'danger-full-access') {
+      defaultMode = 'bypass'
+    } else if (approvalPolicy || sandboxMode) {
+      defaultMode = 'default'
+    }
   } catch {
-    /* ignore */
+    /* 忽略 */
   }
 
   const map = new Map<string, ModelOption>()
@@ -457,7 +500,7 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
   return {
     provider: 'codex',
     defaultModel,
-    defaultMode: 'full-auto',
+    defaultMode,
     defaultEffort,
     models: [...map.values()],
     modes: CODEX_MODES
@@ -465,21 +508,81 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
 }
 
 // ================================================================ OpenCode CLI
-async function loadOpencodeCapabilities(): Promise<ProviderCapabilities> {
-  const home = homedir()
-  let defaultModel: string | undefined
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[A-Za-z]/g
 
-  for (const name of ['opencode.jsonc', 'opencode.json']) {
+function parseJsonc(raw: string): any {
+  const stripped = raw
+    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (m) => (m.startsWith('"') ? m : ''))
+    .replace(/,\s*([}\]])/g, '$1')
+  return JSON.parse(stripped)
+}
+
+async function loadOpencodeCapabilities(cwd?: string): Promise<ProviderCapabilities> {
+  const home = homedir()
+  const configDir = opencodeConfigDir()
+  const stateDir = opencodeStateDir()
+
+  let defaultModel: string | undefined
+  let defaultMode: string | undefined
+  const fallbackIds: string[] = []
+
+  const configCandidates: string[] = []
+  if (cwd && existsSync(cwd)) {
+    configCandidates.push(join(cwd, 'opencode.jsonc'), join(cwd, 'opencode.json'))
+  }
+  configCandidates.push(join(configDir, 'opencode.jsonc'), join(configDir, 'opencode.json'))
+
+  for (const cfgPath of configCandidates) {
     try {
-      const raw = await fs.readFile(join(home, '.config', 'opencode', name), 'utf8')
-      const m = raw.match(/"model"\s*:\s*"([^"]+)"/)
-      if (m?.[1]) {
-        defaultModel = m[1].trim()
-        break
+      const raw = await fs.readFile(cfgPath, 'utf8')
+      const cfg = parseJsonc(raw)
+      if (!defaultModel && typeof cfg?.model === 'string' && cfg.model.trim()) {
+        defaultModel = cfg.model.trim()
+      }
+      if (!defaultMode && typeof cfg?.default_agent === 'string') {
+        const agent = cfg.default_agent.trim()
+        if (agent === 'build' || agent === 'plan') defaultMode = agent
+      }
+      const provObj = cfg?.providers ?? cfg?.provider
+      if (provObj && typeof provObj === 'object') {
+        for (const [provId, provCfg] of Object.entries<any>(provObj)) {
+          const modelsObj = provCfg?.models
+          if (!modelsObj || typeof modelsObj !== 'object') continue
+          for (const [modelKey, modelCfg] of Object.entries<any>(modelsObj)) {
+            const id = typeof modelCfg?.modelID === 'string' && modelCfg.modelID.trim()
+              ? modelCfg.modelID.trim()
+              : modelKey
+            if (provId && id) fallbackIds.push(`${provId}/${id}`)
+          }
+        }
       }
     } catch {
-      /* ignore */
+      /* 忽略不存在或無效的設定 */
     }
+  }
+
+  // 讀取 OpenCode 持久化的最近使用 / 最愛模型狀態（`~/.local/state/opencode/model.json`）
+  try {
+    const stateRaw = await fs.readFile(join(stateDir, 'model.json'), 'utf8')
+    const state = JSON.parse(stateRaw)
+    if (Array.isArray(state?.recent)) {
+      for (const item of state.recent) {
+        if (item?.providerID && item?.modelID) {
+          const full = `${String(item.providerID)}/${String(item.modelID)}`
+          if (!defaultModel) defaultModel = full
+          fallbackIds.push(full)
+        }
+      }
+    }
+    if (Array.isArray(state?.favorite)) {
+      for (const item of state.favorite) {
+        if (item?.providerID && item?.modelID) {
+          fallbackIds.push(`${String(item.providerID)}/${String(item.modelID)}`)
+        }
+      }
+    }
+  } catch {
+    /* 忽略 */
   }
 
   const map = new Map<string, ModelOption>()
@@ -491,36 +594,48 @@ async function loadOpencodeCapabilities(): Promise<ProviderCapabilities> {
     const env = await getShellEnv()
     const resolved = resolveCliBinary('opencode', env)
     if (resolved) {
+      const execCwd = cwd && existsSync(cwd) ? cwd : home
       const stdout = await new Promise<string>((resolve) => {
         execFile(
           resolved.file,
           [...resolved.prefixArgs, 'models'],
-          { env: env as NodeJS.ProcessEnv, timeout: 8000, windowsHide: true },
+          {
+            cwd: execCwd,
+            env: { ...(env as NodeJS.ProcessEnv), NO_COLOR: '1', FORCE_COLOR: '0' },
+            timeout: 20000,
+            maxBuffer: 4 * 1024 * 1024,
+            windowsHide: true
+          },
           (_err, out) => resolve(out || '')
         )
       })
       for (const rawLine of stdout.split(/\r?\n/)) {
-        const line = rawLine.trim()
+        const line = rawLine.replace(ANSI_ESCAPE_RE, '').trim()
         if (/^[^\s/]+\/[^\s]+$/.test(line)) {
           add({ id: line, name: line })
         }
       }
     }
   } catch {
-    /* ignore */
+    /* 忽略 */
+  }
+
+  for (const id of fallbackIds) {
+    add({ id, name: id })
   }
 
   if (defaultModel && !map.has(defaultModel)) {
     add({ id: defaultModel, name: defaultModel })
   }
   if (!defaultModel && map.size > 0) {
-    defaultModel = map.keys().next().value
+    const nonEmbed = [...map.keys()].find((id) => !/\/(?:bge-|.*embed)/i.test(id))
+    defaultModel = nonEmbed ?? map.keys().next().value
   }
 
   return {
     provider: 'opencode',
     defaultModel,
-    defaultMode: 'build',
+    defaultMode: defaultMode || 'build',
     models: [...map.values()],
     modes: OPENCODE_MODES
   }

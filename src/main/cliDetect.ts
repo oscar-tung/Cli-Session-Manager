@@ -11,8 +11,8 @@ export interface ResolvedCli {
 }
 
 /**
- * Resolve a CLI binary across Windows / macOS / Linux without spawning an intermediate `cmd.exe`
- * whenever a real `.exe` or Node `.js` entrypoint can be located directly.
+ * 在 Windows / macOS / Linux 上解析 CLI 執行檔；只要能直接找到真正的 `.exe` 或 Node `.js`
+ * 進入點，就不透過中介的 `cmd.exe` 啟動。
  */
 export function resolveCliBinary(bin: ProviderId, env: NodeJS.ProcessEnv): ResolvedCli | null {
   const pathVal = env.PATH || env.Path || process.env.PATH || ''
@@ -33,10 +33,19 @@ export function resolveCliBinary(bin: ProviderId, env: NodeJS.ProcessEnv): Resol
       try {
         const content = readFileSync(cmd, 'utf8')
         const base = dirname(cmd)
-        const exeMatch = content.match(/"%(?:dp0|~dp0)%\\([^"]+\.exe)"/i)
+        const exeMatch = content.match(/"%([^%]+)%\\([^"]+\.exe)"/i)
         if (exeMatch) {
-          const target = resolve(base, exeMatch[1])
-          if (existsSync(target)) return { file: target, prefixArgs: [] }
+          const varName = exeMatch[1]
+          const relPath = exeMatch[2]
+          let target: string | null = null
+          if (/^~?dp0$/i.test(varName)) {
+            target = resolve(base, relPath)
+          } else {
+            const envKey = Object.keys(env).find((k) => k.toLowerCase() === varName.toLowerCase())
+            const envVal = envKey ? env[envKey] : undefined
+            if (envVal) target = join(envVal, relPath)
+          }
+          if (target && existsSync(target)) return { file: target, prefixArgs: [] }
         }
         const jsMatch = content.match(/"%(?:dp0|~dp0)%\\([^"]+\.(?:m?js|cjs))"/i)
         if (jsMatch) {
@@ -48,7 +57,7 @@ export function resolveCliBinary(bin: ProviderId, env: NodeJS.ProcessEnv): Resol
           }
         }
       } catch {
-        /* ignore and fallback */
+        /* 忽略並改用備援 */
       }
       return { file: process.env.ComSpec || 'cmd.exe', prefixArgs: ['/d', '/c', cmd] }
     }

@@ -1,0 +1,69 @@
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { ProviderId } from '../shared/types'
+
+/**
+ * 各 CLI 存放使用者層級設定與資料的位置。集中在這裡，讓每個讀取端（models、skills、
+ * sessions、/config）都套用相同的覆寫設定（CODEX_HOME、XDG_*）。
+ * 這些位置在 Windows、macOS、Linux 上都相同。
+ */
+
+/** `~/.claude` */
+export function claudeDir(): string {
+  return join(homedir(), '.claude')
+}
+
+/** `~/.gemini/antigravity-cli` */
+export function agyDir(): string {
+  return join(homedir(), '.gemini', 'antigravity-cli')
+}
+
+/** `$CODEX_HOME` or `~/.codex` */
+export function codexHome(): string {
+  return process.env.CODEX_HOME || join(homedir(), '.codex')
+}
+
+/** OpenCode 在所有平台（包含 Windows）都使用 XDG 基礎目錄。 */
+function xdg(envVar: 'XDG_CONFIG_HOME' | 'XDG_STATE_HOME' | 'XDG_DATA_HOME', ...fallback: string[]): string {
+  const base = process.env[envVar]
+  return base ? join(base, 'opencode') : join(homedir(), ...fallback, 'opencode')
+}
+
+/** `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode` */
+export function opencodeConfigDir(): string {
+  return xdg('XDG_CONFIG_HOME', '.config')
+}
+
+/** `$XDG_STATE_HOME/opencode` or `~/.local/state/opencode` */
+export function opencodeStateDir(): string {
+  return xdg('XDG_STATE_HOME', '.local', 'state')
+}
+
+/** `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` */
+export function opencodeDataDir(): string {
+  return xdg('XDG_DATA_HOME', '.local', 'share')
+}
+
+/** `/config` 指令為某個 provider 顯示的使用者層級設定檔。 */
+export function userConfigFile(provider: ProviderId): string {
+  switch (provider) {
+    case 'claude':
+      return join(claudeDir(), 'settings.json')
+    case 'agy':
+      return join(agyDir(), 'settings.json')
+    case 'codex':
+      return join(codexHome(), 'config.toml')
+    case 'opencode': {
+      const jsonc = join(opencodeConfigDir(), 'opencode.jsonc')
+      return existsSync(jsonc) ? jsonc : join(opencodeConfigDir(), 'opencode.json')
+    }
+  }
+}
+
+/** 路徑的顯示形式：家目錄縮寫成 `~`，使用正斜線。 */
+export function tildePath(p: string): string {
+  const home = homedir()
+  const rel = p.toLowerCase().startsWith(home.toLowerCase()) ? '~' + p.slice(home.length) : p
+  return rel.replace(/\\/g, '/')
+}

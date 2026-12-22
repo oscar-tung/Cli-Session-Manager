@@ -1,76 +1,93 @@
-import { ChildProcess, execFile, spawn } from 'node:child_process'
+import { ChildProcess, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { AuthStatusInfo, McpRunResult, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
 import { execCliCapture } from './cliExec'
+import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { openCommandInSystemTerminal } from './terminal'
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
+const SAFE_ARG = /^[0-9A-Za-z._:@/-]+$/
 const activeLoginProcs = new Map<ProviderId, ChildProcess>()
 
+type StatusFields = Omit<AuthStatusInfo, 'provider' | 'raw'>
+
+/** 各 CLI 提供帳號狀態、登入與登出的方式。 */
+interface AuthSpec {
+  /** 驗證子指令的前綴：`claude auth login` 或 `agy login`。 */
+  prefix: string[]
+  /** 狀態檢查的參數，以及如何解讀其輸出。 */
+  statusArgs: string[]
+  parseStatus(r: McpRunResult): StatusFields
+  /** 由 App 擷取輸出執行登入時的參數；必須互動式登入時省略。 */
+  loginArgs?(mode?: string): string[]
+  /** 登入 / 登出只能在互動式終端機中進行（provider 選擇、提示問答）。 */
+  interactiveOnly?: { loginMessage: string; logoutMessage: string }
+}
+
+const AUTH: Record<ProviderId, AuthSpec> = {
+  claude: {
+    prefix: ['auth'],
+    statusArgs: ['auth', 'status'],
+    parseStatus(r) {
+      try {
+        const j = JSON.parse(r.output)
+        const details: string[] = []
+        if (j.orgName) details.push(`組織：${j.orgName}`)
+        if (j.planTier || j.subscriptionType) details.push(`方案：${j.planTier || j.subscriptionType}`)
+        if (j.loginExpiresAt) details.push(`到期：${new Date(j.loginExpiresAt).toLocaleString('zh-TW')}`)
+        return {
+          loggedIn: Boolean(j.loggedIn),
+          account: typeof j.email === 'string' ? j.email : undefined,
+          method: typeof j.authMethod === 'string' ? j.authMethod : undefined,
+          detail: details.join(' · ') || undefined
+        }
+      } catch {
+        return { loggedIn: r.code === 0 && /logged\s*in/i.test(r.output) }
+      }
+    },
+    loginArgs: (mode) => [
+      'auth',
+      'login',
+      mode === 'console' ? '--console' : mode === 'sso' ? '--sso' : '--claudeai'
+    ]
+  },
+  agy: {
+    prefix: [],
+    statusArgs: ['login', '--status'],
+    parseStatus(r) {
+      const m = r.output.match(/Signed in as\s+([^\s(]+)(?:\s*\(([^)]+)\))?/i)
+      return { loggedIn: r.code === 0, account: m?.[1], method: m?.[2] }
+    },
+    loginArgs: () => ['login']
+  },
+  codex: {
+    prefix: [],
+    statusArgs: ['login', 'status'],
+    parseStatus: (r) => ({ loggedIn: r.code === 0 && !/not logged in/i.test(r.output) }),
+    loginArgs: () => ['login']
+  },
+  opencode: {
+    prefix: ['auth'],
+    statusArgs: ['auth', 'list'],
+    parseStatus(r) {
+      const out = r.output.trim()
+      const hasAuth = r.code === 0 && Boolean(out) && !/no (?:integrations|credentials|accounts)/i.test(out)
+      return { loggedIn: hasAuth, detail: hasAuth ? out : undefined }
+    },
+    interactiveOnly: {
+      loginMessage: '已在系統終端機開啟 OpenCode 登入精靈，完成後請點「重新檢查狀態」。',
+      logoutMessage: '已在系統終端機開啟 OpenCode 登出選單。'
+    }
+  }
+}
+
 export async function getAuthStatus(provider: ProviderId): Promise<AuthStatusInfo> {
-  if (provider === 'claude') {
-    const r = await execCliCapture('claude', ['auth', 'status'], undefined, 15000)
-    try {
-      const j = JSON.parse(r.output)
-      const loggedIn = Boolean(j.loggedIn)
-      const details: string[] = []
-      if (j.orgName) details.push(`組織：${j.orgName}`)
-      if (j.planTier || j.subscriptionType) details.push(`方案：${j.planTier || j.subscriptionType}`)
-      if (j.loginExpiresAt) {
-        details.push(`到期：${new Date(j.loginExpiresAt).toLocaleString('zh-TW')}`)
-      }
-      return {
-        provider,
-        loggedIn,
-        account: typeof j.email === 'string' ? j.email : undefined,
-        method: typeof j.authMethod === 'string' ? j.authMethod : undefined,
-        detail: details.join(' · ') || undefined,
-        raw: r.output
-      }
-    } catch {
-      return {
-        provider,
-        loggedIn: r.code === 0 && /logged\s*in/i.test(r.output),
-        raw: r.output
-      }
-    }
-  }
-
-  if (provider === 'agy') {
-    const r = await execCliCapture('agy', ['login', '--status'], undefined, 15000)
-    const m = r.output.match(/Signed in as\s+([^\s(]+)(?:\s*\(([^)]+)\))?/i)
-    return {
-      provider,
-      loggedIn: r.code === 0,
-      account: m?.[1],
-      method: m?.[2],
-      raw: r.output
-    }
-  }
-
-  if (provider === 'opencode') {
-    const r = await execCliCapture('opencode', ['auth', 'list'], undefined, 15000)
-    const out = r.output.trim()
-    const hasAuth =
-      r.code === 0 && Boolean(out) && !/no (?:integrations|credentials|accounts)/i.test(out)
-    return {
-      provider,
-      loggedIn: hasAuth,
-      detail: hasAuth ? out : undefined,
-      raw: r.output
-    }
-  }
-
-  // Codex
-  const r = await execCliCapture('codex', ['login', 'status'], undefined, 15000)
-  return {
-    provider,
-    loggedIn: r.code === 0 && !/not logged in/i.test(r.output),
-    raw: r.output
-  }
+  const spec = AUTH[provider]
+  const r = await execCliCapture(provider, spec.statusArgs, undefined, 15000)
+  return { provider, ...spec.parseStatus(r), raw: r.output }
 }
 
 export async function startCliLogin(
@@ -78,13 +95,11 @@ export async function startCliLogin(
   mode?: string,
   cwd?: string
 ): Promise<McpRunResult> {
-  if (provider === 'opencode') {
-    const extra = mode && /^[0-9A-Za-z._:@/-]+$/.test(mode) ? [mode] : []
-    await openCommandInSystemTerminal('opencode', ['auth', 'login', ...extra], cwd)
-    return {
-      code: 0,
-      output: '已在系統終端機開啟 OpenCode 登入精靈，完成後請點「重新檢查狀態」。'
-    }
+  const spec = AUTH[provider]
+  if (spec.interactiveOnly || !spec.loginArgs) {
+    const extra = mode && SAFE_ARG.test(mode) ? [mode] : []
+    await openCommandInSystemTerminal(provider, [...spec.prefix, 'login', ...extra], cwd)
+    return { code: 0, output: spec.interactiveOnly?.loginMessage ?? '已在系統終端機開啟登入流程。' }
   }
 
   cancelCliLogin(provider)
@@ -95,11 +110,7 @@ export async function startCliLogin(
     return { code: 127, output: `找不到 ${provider} CLI，請先安裝。` }
   }
 
-  const args =
-    provider === 'claude'
-      ? ['auth', 'login', mode === 'console' ? '--console' : mode === 'sso' ? '--sso' : '--claudeai']
-      : ['login']
-
+  const args = spec.loginArgs(mode)
   const dir = cwd && existsSync(cwd) ? cwd : homedir()
 
   return new Promise((resolve) => {
@@ -145,25 +156,16 @@ export function cancelCliLogin(provider: ProviderId): void {
   const child = activeLoginProcs.get(provider)
   if (!child) return
   activeLoginProcs.delete(provider)
-  if (process.platform === 'win32' && child.pid) {
-    execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
-      /* ignore */
-    })
-  } else {
-    try {
-      child.kill('SIGTERM')
-    } catch {
-      /* ignore */
-    }
-  }
+  void killTree(child)
 }
 
 export async function logoutCli(provider: ProviderId, cwd?: string): Promise<McpRunResult> {
-  if (provider === 'opencode') {
-    await openCommandInSystemTerminal('opencode', ['auth', 'logout'], cwd)
-    return { code: 0, output: '已在系統終端機開啟 OpenCode 登出選單。' }
+  const spec = AUTH[provider]
+  const args = [...spec.prefix, 'logout']
+  if (spec.interactiveOnly) {
+    await openCommandInSystemTerminal(provider, args, cwd)
+    return { code: 0, output: spec.interactiveOnly.logoutMessage }
   }
-  const args = provider === 'claude' ? ['auth', 'logout'] : ['logout']
   return execCliCapture(provider, args, cwd, 20000)
 }
 
@@ -173,6 +175,5 @@ export async function openAuthInTerminal(
   extraArgs: string[] = [],
   cwd?: string
 ): Promise<void> {
-  const baseArgs = provider === 'claude' || provider === 'opencode' ? ['auth', action] : [action]
-  await openCommandInSystemTerminal(provider, [...baseArgs, ...extraArgs], cwd)
+  await openCommandInSystemTerminal(provider, [...AUTH[provider].prefix, action, ...extraArgs], cwd)
 }
