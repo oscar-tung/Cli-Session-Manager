@@ -30,7 +30,8 @@ src/
 | `skills.ts` | `/` 選單：App 共用指令加上各 CLI 的 Skills 與自訂指令 |
 | `nativeCommands.ts` | 各 CLI 自己公布的 `/` 指令（Claude init 的 `slash_commands`、ACP 的 `available_commands_update`），存在 `userData/native-commands.json`。這些指令送出時直接交給 CLI；只有 `send.ts` 的 `APP_COMMANDS`（模型、模式、對話、管理介面）一定由 App 處理 |
 | `gitDiff.ts` | Codex `/diff`：工作目錄的 git 變更 |
-| `claudeLocal.ts` | 在背景執行 Claude 的 `/usage`、`/context`（`--no-session-persistence`，不寫入對話紀錄），資料交給 App 的面板以圖形顯示 |
+| `cliSettings.ts` | `/config` 設定面板：Claude 走它的 `/config`，Codex 走 app-server 的 `config/read` / `config/value/write`，Antigravity 與 OpenCode 用 `jsonc-parser` 只改設定檔中的單一值（保留註解與格式）。只接受檔案內列出的項目與選項 |
+| `claudeLocal.ts` | 在背景執行 Claude 的 `/usage`、`/context`、`/config`（`--no-session-persistence`，不寫入對話紀錄），資料交給 App 的面板以圖形顯示；`/config` 的修改只接受它列出的項目與選項 |
 | `mcp.ts`、`cliCommands.ts` | `mcp`、`plugins`、用量、設定檔等子指令 |
 | `rateLimits.ts` | Codex `/usage`：app-server `account/rateLimits/read` 的額度 |
 | `auth.ts` | 登入狀態、登入 / 登出流程 |

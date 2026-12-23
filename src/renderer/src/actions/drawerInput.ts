@@ -10,6 +10,7 @@ import {
   commitOrchestratorSelection,
   cycleOrchField,
   modelLabel,
+  openConfigDrawer,
   openDoctorDrawer,
   openLoginDrawer,
   openMcpDrawer,
@@ -137,6 +138,8 @@ export async function handleDrawerAction(actId: string): Promise<void> {
       return openUsageDrawer(c)
     case 'doctor-refresh':
       return openDoctorDrawer(c)
+    case 'config-file':
+      return openConfigDrawer(c, 'file')
     case 'reveal-config':
       if (d.configPath) api.revealFolder(d.configPath)
       return

@@ -57,7 +57,9 @@ const APP_COMMANDS = new Set([
   'model', 'mode', 'effort', 'plan', 'clear', 'new', 'rename', 'copy', 'export', 'terminal',
   'login', 'connect', 'logout', 'mcp', 'plugins', 'help', 'skills', 'status',
   // 用量類用 App 的面板以圖形顯示（資料仍向 CLI 取得）
-  'usage', 'cost', 'context'
+  'usage', 'cost', 'context',
+  // Claude 的 /config 在背景模式只會印出說明，改用 App 的設定面板
+  'config'
 ])
 
 /** 只開啟面板的指令：`/name` 開啟對應面板，該行其餘文字作為參數。 */

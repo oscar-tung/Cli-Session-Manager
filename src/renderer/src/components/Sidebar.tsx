@@ -153,6 +153,7 @@ function Toolbar() {
       <button
         id="btn-new"
         className="btn primary"
+        data-view={view}
         disabled={!installed}
         title={installed ? t('開新 session (Ctrl+N)') : view === 'all' ? t('尚未安裝任何 CLI') : t('尚未安裝 {0}', providerName(view))}
         onClick={newSession}

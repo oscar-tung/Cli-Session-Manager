@@ -521,6 +521,19 @@ export class CodexAppClient {
     return { models, defaultModel: def ? String(def.model) : undefined }
   }
 
+  /** 目前生效的設定（不需要登入）。 */
+  async readConfig(): Promise<Record<string, unknown>> {
+    await this.ensureReady()
+    const res = await this.request('config/read', {})
+    return (res?.config ?? {}) as Record<string, unknown>
+  }
+
+  /** 寫入一個設定到使用者的 config.toml，由 Codex 驗證並保留檔案其他內容。 */
+  async writeConfig(keyPath: string, value: unknown): Promise<void> {
+    await this.ensureReady()
+    await this.request('config/value/write', { keyPath, value, mergeStrategy: 'replace' })
+  }
+
   /** 帳號的額度（需要已登入）。 */
   async readRateLimits(): Promise<any> {
     await this.ensureReady()

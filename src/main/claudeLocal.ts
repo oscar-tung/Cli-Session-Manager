@@ -3,18 +3,21 @@
  * 加 --no-session-persistence，指定 session 時也不會寫入對話紀錄。
  */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { t } from '../shared/i18n'
 import { resolveCliBinary } from './cliDetect'
+import { claudeDir } from './cliPaths'
 import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 
 const SAFE_ID = /^[0-9A-Za-z_-]+$/
-const ALLOWED = new Set(['usage', 'context'])
+const ALLOWED = new Set(['usage', 'context', 'config'])
 
-export async function runClaudeLocalCommand(name: string, sessionId?: string, cwd?: string): Promise<string> {
+export async function runClaudeLocalCommand(name: string, sessionId?: string, cwd?: string, extra = ''): Promise<string> {
   if (!ALLOWED.has(name)) throw new Error(t('不支援的子指令：{0}', name))
+  if (/[\r\n]/.test(extra)) throw new Error(t('不支援的子指令：{0}', extra))
   const env = await getShellEnv()
   const resolved = resolveCliBinary('claude', env)
   if (!resolved) throw new Error(t('找不到 {0} CLI，請先安裝。', 'claude'))
@@ -67,8 +70,56 @@ export async function runClaudeLocalCommand(name: string, sessionId?: string, cw
     })
     child.on('error', (e) => finish(e))
     child.on('close', () => finish(new Error(t('執行發生錯誤'))))
-    child.stdin?.end(JSON.stringify({ type: 'user', message: { role: 'user', content: `/${name}` } }) + '\n')
+    child.stdin?.end(JSON.stringify({ type: 'user', message: { role: 'user', content: extra ? `/${name} ${extra}` : `/${name}` } }) + '\n')
   })
+}
+
+export interface ClaudeConfigItem {
+  key: string
+  /** 可選的值；undefined 表示自由輸入（例如 language） */
+  options?: string[]
+  /** 設定檔裡目前的值；沒設定過時為 undefined（使用預設） */
+  value?: string
+}
+
+let configKeys: ClaudeConfigItem[] = []
+
+/** Claude /config 的可設定項目（「  key=a|b|c」或「  key=<value>」），加上設定檔裡目前的值。 */
+export async function getClaudeConfig(): Promise<ClaudeConfigItem[]> {
+  const text = await runClaudeLocalCommand('config')
+  const current = { ...readJson(join(homedir(), '.claude.json')), ...readJson(join(claudeDir(), 'settings.json')) }
+  configKeys = []
+  for (const line of text.split('\n')) {
+    const m = line.match(/^\s+([A-Za-z][\w]*)=(.+)$/)
+    if (!m) continue
+    const raw = m[2].trim()
+    const v = current[m[1]]
+    configKeys.push({
+      key: m[1],
+      options: /^<.+>$/.test(raw) ? undefined : raw.split('|'),
+      value: v === undefined || v === null || typeof v === 'object' ? undefined : String(v)
+    })
+  }
+  return configKeys
+}
+
+/** 用 /config key=value 交給 Claude 寫入，只接受 /config 列出的項目與選項。 */
+export async function setClaudeConfig(key: string, value: string): Promise<string> {
+  if (!configKeys.length) await getClaudeConfig()
+  const item = configKeys.find((c) => c.key === key)
+  const v = value.trim()
+  if (!item || !v || /[\r\n]/.test(v) || (item.options && !item.options.includes(v))) {
+    throw new Error(t('不支援的設定值：{0}={1}', key, value))
+  }
+  return runClaudeLocalCommand('config', undefined, undefined, `${key}=${v}`)
+}
+
+function readJson(file: string): Record<string, unknown> {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return {}
+  }
 }
 
 /** 從 Claude /usage 的文字取出額度列（「Current session: 29% used · 2h 3m of 5h · resets …」）。 */

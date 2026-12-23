@@ -1,8 +1,8 @@
 cask "cli-session-manager" do
-  version "0.6.0"
-  sha256 "d4c234a85af56aa51b6f4d737fbe44adf7dec6aba6a2ac699e6970c0d3cc7206"
+  version "0.7.1"
+  sha256 "4c0a0d77fe1edf8bffe628c58c7fbaaa33377852e074c212cd2e528cb988ce5d"
 
-  url "https://github.com/oscar-tung/Cli-Session-Manager/releases/download/v0.6.0/cli-session-manager-0.6.0-mac-arm64.dmg"
+  url "https://github.com/oscar-tung/Cli-Session-Manager/releases/download/v0.7.1/cli-session-manager-0.7.1-mac-arm64.dmg"
   name "CLI Session Manager"
   desc "Desktop UI to browse, resume and delete Claude Code, Antigravity, and Codex CLI sessions"
   homepage "https://github.com/oscar-tung/Cli-Session-Manager"

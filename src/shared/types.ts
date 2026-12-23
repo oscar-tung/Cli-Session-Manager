@@ -113,6 +113,16 @@ export interface PluginInfo {
   statusText: string
 }
 
+/** 設定面板的一個項目。label 是繁體中文原文，顯示前 t()。 */
+export interface CliSettingItem {
+  key: string
+  label: string
+  kind: 'bool' | 'enum' | 'text' | 'number'
+  options?: string[]
+  /** 設定檔裡目前的值；沒設定時為 undefined（使用預設） */
+  value?: string
+}
+
 export interface UsageQuotaRow {
   group: string
   window: string
@@ -272,6 +282,10 @@ export interface Api {
   gitDiff(cwd: string): Promise<string>
   /** Claude /context 的輸出（Markdown），不寫入對話紀錄。 */
   claudeContext(sessionId?: string, cwd?: string): Promise<string>
+  /** 各 CLI 設定面板（/config）的項目與目前的值。 */
+  getCliSettings(provider: ProviderId): Promise<CliSettingItem[]>
+  /** 寫入一個設定，回傳要顯示的訊息；值為空字串時移除設定（回到預設）。 */
+  setCliSetting(provider: ProviderId, key: string, value: string): Promise<string>
   searchFiles(cwd: string, query: string): Promise<string[]>
   listSkills(provider: ProviderId, cwd?: string): Promise<SlashSkill[]>
   deleteSession(provider: ProviderId, id: string): Promise<void>

@@ -484,3 +484,10 @@ body.resizing {
   font-size: 11.5px;
   font-weight: 700;
 }
+
+/* 新 session 按鈕跟著列表所選的 CLI 上色；「全部 CLI」時不屬於任何一家，用中性色 */
+#btn-new[data-view='claude'] { background: var(--accent-claude); border-color: var(--accent-claude); }
+#btn-new[data-view='agy'] { background: var(--accent-agy); border-color: var(--accent-agy); }
+#btn-new[data-view='codex'] { background: var(--accent-codex); border-color: var(--accent-codex); }
+#btn-new[data-view='opencode'] { background: var(--accent-opencode); border-color: var(--accent-opencode); }
+#btn-new[data-view='all'] { background: #454a55; border-color: #545a66; }

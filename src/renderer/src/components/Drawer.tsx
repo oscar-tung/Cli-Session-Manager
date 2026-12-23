@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { OrchestratorSelection } from '../../../shared/types'
-import { commitOrchestratorSelection, updateOrchDraftField } from '../actions/drawer'
+import { commitOrchestratorSelection, setSettingValue, updateOrchDraftField } from '../actions/drawer'
 import { chooseDrawerChoice, handleDrawerAction, moveDrawerSelection } from '../actions/drawerInput'
 import { focusComposer } from '../lib/composer'
 import { renderMarkdown } from '../lib/markdown'
@@ -31,7 +31,11 @@ export function Drawer() {
   if (!open || !d || !c) return <div id="cli-drawer" className="cli-drawer" hidden />
 
   // 點擊面板內部時焦點留在輸入框，讓打字與方向鍵繼續有效。
-  const afterClick = () => focusComposer()
+  // 點的是下拉選單或輸入欄（例如 /config 面板）時不搶焦點，否則選單會立刻關閉。
+  const afterClick = (e?: React.MouseEvent) => {
+    if (e && (e.target as HTMLElement).closest('select, input, textarea')) return
+    focusComposer()
+  }
 
   return (
     <div id="cli-drawer" className="cli-drawer" ref={ref}>
@@ -52,7 +56,18 @@ export function Drawer() {
           ✕
         </button>
       </div>
-      <div className="drawer-body" onClick={afterClick}>
+      <div
+        className="drawer-body"
+        onClick={(e) => afterClick(e)}
+        onKeyDown={(e) => {
+          // 焦點在下拉框或輸入欄時，Esc 一樣關閉面板
+          if (e.key === 'Escape' && (e.target as HTMLElement).closest('select, input, textarea')) {
+            e.preventDefault()
+            closeDrawer()
+            focusComposer()
+          }
+        }}
+      >
         <DrawerContent d={d} c={c} />
       </div>
       <div className="drawer-foot">
@@ -186,6 +201,8 @@ function InfoBody({ body }: { body: DrawerBody }) {
       )
     case 'context':
       return <ContextView body={body} />
+    case 'settings':
+      return <SettingsView body={body} />
     case 'usage': {
       const { info } = body
       let main: React.ReactNode
@@ -240,6 +257,63 @@ function InfoBody({ body }: { body: DrawerBody }) {
       )
     }
   }
+}
+
+// ---------------------------------------------------------------- /config 設定面板
+function SettingsView({ body }: { body: Extract<DrawerBody, { type: 'settings' }> }) {
+  // Claude 的 /config 無法移除設定，只能選值；其他 CLI 選「預設」會移除該設定
+  const canReset = body.provider !== 'claude'
+  return (
+    <div className="cfg-grid">
+      {body.items.map((it) => {
+        const busy = body.saving === it.key
+        const save = (v: string) => {
+          if (v === (it.value ?? '') || (!v && !canReset)) return
+          void setSettingValue(body.provider, it.key, v)
+        }
+        return (
+          <div key={it.key} className="cfg-row">
+            <span className="cfg-label">
+              {t(it.label)}
+              <span className="cfg-key">{it.key}</span>
+            </span>
+            {it.options ? (
+              <select
+                className="cfg-input"
+                value={it.value ?? ''}
+                disabled={Boolean(body.saving)}
+                onChange={(e) => {
+                  save(e.target.value)
+                  focusComposer()
+                }}
+              >
+                {(canReset || it.value === undefined) && <option value="">{t('預設')}</option>}
+                {it.value !== undefined && !it.options.includes(it.value) && <option value={it.value}>{it.value}</option>}
+                {it.options.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                className="cfg-input"
+                defaultValue={it.value ?? ''}
+                placeholder={t('預設')}
+                inputMode={it.kind === 'number' ? 'numeric' : undefined}
+                disabled={Boolean(body.saving)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur()
+                }}
+                onBlur={(e) => save(e.currentTarget.value.trim())}
+              />
+            )}
+            {busy && <span className="cfg-busy">…</span>}
+          </div>
+        )
+      })}
+    </div>
+  )
 }
 
 // ---------------------------------------------------------------- Claude /context

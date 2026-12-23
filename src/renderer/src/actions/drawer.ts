@@ -4,7 +4,7 @@
  * 鍵盤與點擊處理在 drawerInput.ts。
  */
 import { PROVIDERS, providerName } from '../../../shared/providers'
-import type { McpServerInfo, OrchestratorSelection, PickerChoice, PluginInfo } from '../../../shared/types'
+import type { McpServerInfo, OrchestratorSelection, PickerChoice, PluginInfo, ProviderId } from '../../../shared/types'
 import { api } from '../lib/api'
 import {
   defaultOrchEffort,
@@ -751,7 +751,55 @@ export async function openDiffDrawer(c: ChatViewState): Promise<void> {
   showOutput(c, 'diff', title, text, [{ id: 'copy', label: t('複製內容') }])
 }
 
-export async function openConfigDrawer(c: ChatViewState): Promise<void> {
+/** /config：各 CLI 的設定面板，改了立即寫入該 CLI 的設定。 */
+async function openSettingsDrawer(c: ChatViewState): Promise<void> {
+  const title = t('{0} 設定', providerName(c.provider))
+  showLoading(c, 'config', title, t('讀取中…'))
+  let items: Awaited<ReturnType<typeof api.getCliSettings>>
+  try {
+    items = await api.getCliSettings(c.provider)
+  } catch (e) {
+    if (stillOpen(c.key, 'config')) showOutput(c, 'config', title, String((e as Error).message), [])
+    return
+  }
+  if (!stillOpen(c.key, 'config')) return
+  setDrawer({
+    chatKey: c.key,
+    id: 'config',
+    kind: 'info',
+    title,
+    sub: c.provider === 'claude' ? t('改了會直接寫入 Claude 的設定，與在終端機用 /config 相同') : t('改了會直接寫入 {0} 的設定檔', providerName(c.provider)),
+    body: { type: 'settings', provider: c.provider, items },
+    index: 0,
+    actions: [{ id: 'config-file', label: t('檢視設定檔') }]
+  })
+}
+
+/** 設定面板裡改了一個值（空字串表示移除設定、回到預設）。 */
+export async function setSettingValue(provider: ProviderId, key: string, value: string): Promise<void> {
+  const setSaving = (saving?: string) =>
+    mutate((s) => {
+      if (s.drawer?.body?.type === 'settings') s.drawer.body.saving = saving
+    })
+  setSaving(key)
+  try {
+    const msg = await api.setCliSetting(provider, key, value)
+    mutate((s) => {
+      const b = s.drawer?.body
+      if (b?.type !== 'settings') return
+      const item = b.items.find((x) => x.key === key)
+      if (item) item.value = value || undefined
+    })
+    showToast(msg || t('已更新設定'))
+  } catch (e) {
+    showToast(t('設定失敗：{0}', (e as Error).message), true)
+  } finally {
+    setSaving(undefined)
+  }
+}
+
+export async function openConfigDrawer(c: ChatViewState, arg = ''): Promise<void> {
+  if (arg !== 'file') return openSettingsDrawer(c)
   const title = t('{0} 設定檔', providerName(c.provider))
   showLoading(c, 'config', title, t('讀取中…'))
   const cfg = await api.readCliConfig(c.provider)

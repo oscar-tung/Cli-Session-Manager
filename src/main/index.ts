@@ -17,6 +17,7 @@ import { searchFiles } from './fileSearch'
 import { checkForUpdate, runUpdate } from './update'
 import { gitDiff } from './gitDiff'
 import { runClaudeLocalCommand } from './claudeLocal'
+import { getCliSettings, setCliSetting } from './cliSettings'
 import { getLang, t, type Lang } from '../shared/i18n'
 
 let win: BrowserWindow | null = null
@@ -178,6 +179,8 @@ function registerIpc() {
   ipcMain.handle('claude:context', (_e, sessionId?: string, cwd?: string) =>
     runClaudeLocalCommand('context', sessionId ? String(sessionId) : undefined, cwd ? String(cwd) : undefined)
   )
+  ipcMain.handle('settings:get', (_e, p: ProviderId) => getCliSettings(p))
+  ipcMain.handle('settings:set', (_e, p: ProviderId, key: string, value: string) => setCliSetting(p, String(key), String(value)))
   ipcMain.handle('git:diff', (_e, cwd: string) => gitDiff(String(cwd || '')))
 
   ipcMain.handle('files:search', (_e, cwd: string, query: string) => searchFiles(String(cwd || ''), String(query || '')))

@@ -427,3 +427,51 @@
 .drawer-md {
   font-size: 12.5px;
 }
+
+/* Claude /config 設定面板 */
+.cfg-grid {
+  display: grid;
+  gap: 2px;
+}
+.cfg-row {
+  display: grid;
+  grid-template-columns: 1fr 210px 14px;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 4px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.cfg-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.cfg-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--text);
+}
+.cfg-key {
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--mono, monospace);
+}
+.cfg-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  color: var(--text);
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.cfg-busy {
+  color: var(--muted);
+}
+/* 取消瀏覽器的焦點外框，只讓邊框稍微變亮 */
+.cfg-input:focus,
+.cfg-input:focus-visible {
+  outline: none;
+  border-color: #4a4a4a;
+}

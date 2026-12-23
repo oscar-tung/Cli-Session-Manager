@@ -3,6 +3,7 @@ import { immer } from 'zustand/middleware/immer'
 import type { Draft } from 'immer'
 import { ALL_PROVIDERS, PROVIDERS } from '../../shared/providers'
 import type {
+  CliSettingItem,
   ChatMessage,
   CliStatus,
   McpServerInfo,
@@ -87,6 +88,7 @@ export type DrawerBody =
   | { type: 'note'; text: string }
   | { type: 'kv'; rows: [string, string][]; raw?: string }
   | { type: 'usage'; info: UsageInfo; userTurns: number; toolCalls: number }
+  | { type: 'settings'; provider: ProviderId; items: CliSettingItem[]; saving?: string }
   | {
       type: 'context'
       model: string

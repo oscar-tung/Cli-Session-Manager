@@ -117,19 +117,24 @@ input {
   filter: brightness(1.1);
 }
 
-#list::-webkit-scrollbar,
-#messages::-webkit-scrollbar,
-#composer-input::-webkit-scrollbar,
-#slash-menu::-webkit-scrollbar,
-#mention-menu::-webkit-scrollbar {
+/* 全 App 統一的細捲軸：平時半透明，滑過時變亮，不顯示上下箭頭 */
+::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
-#list::-webkit-scrollbar-thumb,
-#messages::-webkit-scrollbar-thumb,
-#composer-input::-webkit-scrollbar-thumb,
-#slash-menu::-webkit-scrollbar-thumb,
-#mention-menu::-webkit-scrollbar-thumb {
-  background: #363636;
-  border-radius: 4px;
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-button {
+  display: none;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.24);
 }
