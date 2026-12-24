@@ -45,6 +45,10 @@ export class AcpClient {
   private keySessions = new Map<string, string>()
   /** ACP sessionId -> 目前使用中的 key */
   private sessionToKey = new Map<string, string>()
+  /** key -> ACP 預設模式 */
+  private keyDefaultModes = new Map<string, string>()
+  /** key -> 上次主動設定的模式 */
+  private keyAppliedModes = new Map<string, string>()
   /** 正在執行 session/prompt 的 key */
   private activeKeys = new Map<string, ActiveKeyState>()
   /** requestId -> 待回覆的權限 RPC 資訊 */
@@ -138,6 +142,8 @@ export class AcpClient {
     this.activeKeys.clear()
     this.keySessions.clear()
     this.sessionToKey.clear()
+    this.keyDefaultModes.clear()
+    this.keyAppliedModes.clear()
   }
 
   private sendRaw(payload: unknown): void {
@@ -223,9 +229,9 @@ export class AcpClient {
 
     const requestId = `${this.provider}-acp-${rpcId}`
     const tc = params?.toolCall || {}
-    const toolName = String(tc.title || tc.kind || 'tool')
+    const rawToolName = String(tc.title || tc.kind || 'tool')
     const rawDetail =
-      summarizeToolArgs(toolName, tc.rawInput) ||
+      summarizeToolArgs(rawToolName, tc.rawInput) ||
       (typeof tc.rawInput === 'string'
         ? tc.rawInput
         : tc.rawInput
@@ -233,32 +239,39 @@ export class AcpClient {
           : undefined)
 
     const options: PermissionOption[] = Array.isArray(params?.options)
-      ? params.options.map((opt: any) => ({
-          optionId: String(opt.optionId || ''),
-          name: String(opt.name || opt.optionId || ''),
-          kind: normalizeOptionKind(opt.kind)
-        }))
+      ? params.options.map((opt: any) => {
+          const kind = normalizeOptionKind(opt.kind)
+          return {
+            optionId: String(opt.optionId || ''),
+            name: translateAcpOptionName(kind),
+            kind
+          }
+        })
       : [
           { optionId: 'allow', name: t('允許一次'), kind: 'allow_once' },
           { optionId: 'deny', name: t('拒絕'), kind: 'reject_once' }
         ]
 
     const isEditTool =
-      tc.kind === 'edit' || /\b(edit|write|replace|patch|create|modify)\b/i.test(`${tc.kind ?? ''} ${toolName}`)
+      tc.kind === 'edit' || /\b(edit|write|replace|patch|create|modify)\b/i.test(`${tc.kind ?? ''} ${rawToolName}`)
     if (this.provider === 'agy' && isEditTool && !options.some((o) => o.kind === 'allow_always')) {
       const allowIdx = options.findIndex((o) => o.kind === 'allow_once')
       options.splice(allowIdx >= 0 ? allowIdx + 1 : 1, 0, {
         optionId: '__accept_edits__',
-        name: t('允許並自動接受本對話編輯'),
+        name: t('本對話自動允許編輯'),
         kind: 'allow_always'
       })
     }
+
+    const toolName = translateAcpToolName(tc.kind, rawToolName, isEditTool)
+    const rawTitle = typeof tc.title === 'string' ? tc.title.trim() : ''
+    const title = !rawTitle || rawTitle.toLowerCase() === String(tc.kind ?? '').toLowerCase() ? toolName : rawTitle
 
     this.pendingPerms.set(requestId, { key, sessionId, rpcId, options })
     const request: PermissionRequestPayload = {
       requestId,
       toolName,
-      title: String(tc.title || toolName),
+      title,
       detail: rawDetail,
       options
     }
@@ -353,21 +366,18 @@ export class AcpClient {
 
     this.keySessions.set(key, sessionId)
     this.sessionToKey.set(sessionId, key)
+    if (acpDefaultMode) this.keyDefaultModes.set(key, acpDefaultMode)
     const state: ActiveKeyState = { sessionId }
     this.activeKeys.set(key, state)
 
-    this.emit({ type: 'session', key, sessionId, model: o.model, mode: o.mode || acpDefaultMode })
+    const fallbackDefaultMode = this.keyDefaultModes.get(key)
+    this.emit({ type: 'session', key, sessionId, model: o.model, mode: o.mode || fallbackDefaultMode })
 
-    if (o.mode) {
-      try {
-        await this.request('session/set_mode', { sessionId, modeId: o.mode })
-      } catch {
-        try {
-          await this.request('session/set_config_option', { sessionId, configId: 'mode', value: o.mode })
-        } catch {
-          // 忽略不支援 mode 的錯誤
-        }
-      }
+    const targetMode = o.mode ?? (this.keyAppliedModes.has(key) ? fallbackDefaultMode : undefined)
+    if (targetMode && targetMode !== this.keyAppliedModes.get(key)) {
+      await this.setSessionMode(sessionId, targetMode)
+      if (o.mode) this.keyAppliedModes.set(key, o.mode)
+      else this.keyAppliedModes.delete(key)
     }
     if (o.model) {
       try {
@@ -439,6 +449,18 @@ export class AcpClient {
     return true
   }
 
+  private async setSessionMode(sessionId: string, modeId: string): Promise<void> {
+    try {
+      await this.request('session/set_mode', { sessionId, modeId })
+    } catch {
+      try {
+        await this.request('session/set_config_option', { sessionId, configId: 'mode', value: modeId })
+      } catch {
+        // 忽略不支援 mode 的錯誤
+      }
+    }
+  }
+
   async stop(key: string): Promise<void> {
     const state = this.activeKeys.get(key)
     if (state) {
@@ -478,6 +500,29 @@ function normalizeOptionKind(kind: unknown): PermissionOption['kind'] {
     return kind
   }
   return 'allow_once'
+}
+
+function translateAcpOptionName(kind: PermissionOption['kind']): string {
+  switch (kind) {
+    case 'allow_once':
+      return t('允許一次')
+    case 'allow_always':
+      return t('總是允許')
+    case 'reject_once':
+      return t('拒絕')
+    case 'reject_always':
+      return t('總是拒絕')
+  }
+}
+
+function translateAcpToolName(kind: unknown, fallback: string, isEditTool: boolean): string {
+  const k = typeof kind === 'string' ? kind.toLowerCase() : ''
+  if (k === 'edit' || isEditTool) return t('修改檔案')
+  if (k === 'execute' || k === 'bash' || k === 'shell') return t('執行指令')
+  if (k === 'read') return t('讀取檔案')
+  if (k === 'search') return t('搜尋')
+  if (k === 'fetch') return t('網路存取')
+  return fallback
 }
 
 function extractContentText(content: any): string {

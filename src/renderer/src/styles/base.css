@@ -20,6 +20,7 @@
   --running: #4cc366;
   --attention: #ebb047;
   --chat-fs: 15px;
+  --chat-max-w: clamp(1000px, 86cqw, 1600px);
 }
 
 body.agy {

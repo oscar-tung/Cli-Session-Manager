@@ -82,7 +82,7 @@ function NewSessionModal() {
             disabled={!isInstalled(getState(), provider)}
             onClick={async () => {
               closeModal()
-              startNewSession(await api.ensureScratchDir(), false)
+              startNewSession(await api.ensureScratchDir())
             }}
           >
             <span>{t('不指定資料夾，直接開始')}</span>
@@ -94,9 +94,8 @@ function NewSessionModal() {
             disabled={!isInstalled(getState(), provider)}
             onClick={async () => {
               closeModal()
-              const p = getState().provider
-              const cwd = await api.pickFolder(localStorage.getItem(`lastCwd:${p}`) || api.homeDir)
-              if (cwd) startNewSession(cwd, true)
+              const cwd = await api.pickFolder(api.homeDir)
+              if (cwd) startNewSession(cwd)
             }}
           >
             <span>{t('📁 選擇專案資料夾…')}</span>

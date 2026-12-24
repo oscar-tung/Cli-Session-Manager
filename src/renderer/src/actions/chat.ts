@@ -23,15 +23,6 @@ export function createChatState(
   p: ProviderId,
   opts: { sessionId?: string; newSessionId?: string; cwd?: string; title: string; loaded: boolean }
 ): ChatViewState {
-  let savedOrch: OrchestratorSelection | undefined
-  if (p === 'agy') {
-    try {
-      const raw = localStorage.getItem('opt:orch:agy')
-      if (raw) savedOrch = JSON.parse(raw) as OrchestratorSelection
-    } catch {
-      /* 忽略 */
-    }
-  }
   return {
     key,
     provider: p,
@@ -49,10 +40,9 @@ export function createChatState(
     attachments: [],
     skills: [],
     skillsLoaded: false,
-    model: localStorage.getItem(`opt:model:${p}`) || '',
+    model: '',
     mode: '',
-    effort: localStorage.getItem(`opt:effort:${p}`) || '',
-    orchestrator: savedOrch
+    effort: ''
   }
 }
 
@@ -98,7 +88,7 @@ export async function showChat(key: string | null): Promise<void> {
 
   void ensureSkillsLoaded(key)
   const cap = getState().capabilities[c.provider]
-  if (!cap || cap.models.length === 0 || (!c.mode && c.cwd && (c.provider === 'claude' || c.provider === 'opencode'))) {
+  if (!cap || cap.models.length === 0 || !c.mode) {
     void ensureCapabilities(c.provider, true, c.cwd)
   }
 
@@ -142,8 +132,7 @@ export function openSession(sess: SessionInfo): void {
   void showChat(key)
 }
 
-export function startNewSession(cwd: string, rememberLast: boolean, p: ProviderId = getState().provider): void {
-  if (rememberLast) localStorage.setItem(`lastCwd:${p}`, cwd)
+export function startNewSession(cwd: string, p: ProviderId = getState().provider): void {
   const id = crypto.randomUUID()
   const key = p === 'claude' ? id : `new-${id}`
   mutate((s) => {
@@ -230,8 +219,6 @@ export function setChatOption(key: string, field: 'model' | 'mode' | 'effort', v
   updateChat(key, (c) => {
     c[field] = value
   })
-  const c = getChat(key)
-  if (c && field !== 'mode') localStorage.setItem(`opt:${field}:${c.provider}`, value)
 }
 
 export function cycleChatMode(key: string): void {

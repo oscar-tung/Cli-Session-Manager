@@ -108,7 +108,7 @@ export async function tryHandleLocalSlashCommand(c: ChatViewState, prompt: strin
     case 'new': {
       closeDrawer()
       if (c.running) await stopChat(key)
-      startNewSession(c.cwd || (await api.ensureScratchDir()), false)
+      startNewSession(c.cwd || (await api.ensureScratchDir()))
       return true
     }
     case 'terminal': {
@@ -299,8 +299,7 @@ export async function dispatchPromptToChat(key: string, rawPrompt: string, image
   const orchSel = useOrch ? resolveOrchSelection(cap, chat.orchestrator) : undefined
   const validEffort = !useOrch && activeModel?.efforts?.includes(chat.effort) ? chat.effort : undefined
   const modeOverride = chatModeOverride(s, chat)
-  // Codex 每輪都要帶入模式（對應核准策略與沙盒）；default 表示沿用 config.toml，不傳。
-  const mode = modeOverride || (chat.provider === 'codex' && currentMode(s, chat) !== 'default' ? currentMode(s, chat) : undefined)
+  const mode = modeOverride || undefined
 
   try {
     await api.sendPrompt({

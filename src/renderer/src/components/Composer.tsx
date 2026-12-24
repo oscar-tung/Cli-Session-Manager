@@ -402,6 +402,8 @@ function ComposerOptions({ c }: { c: ChatViewState }) {
   const models = cap?.models ?? []
   const hasCustomModel = Boolean(c.model) && !models.some((m) => m.id === c.model)
 
+  const defaultModelOpt = cap?.defaultModel ? findCurrentModelOption(cap, '') : undefined
+  const modelValue = c.model || defaultModelOpt?.id || ''
   const activeModel = findCurrentModelOption(cap, c.model)
   const efforts = activeModel?.efforts ?? []
   const defEffort = activeModel?.defaultEffort || cap?.defaultEffort
@@ -413,10 +415,10 @@ function ComposerOptions({ c }: { c: ChatViewState }) {
       <select
         id="sel-model"
         title={t('模型（也可用 /model 切換）')}
-        value={c.model}
-        onChange={(ev) => setChatOption(c.key, 'model', ev.target.value)}
+        value={modelValue}
+        onChange={(ev) => setChatOption(c.key, 'model', ev.target.value === defaultModelOpt?.id ? '' : ev.target.value)}
       >
-        <option value="">{cap?.defaultModel ? t('預設 ({0})', cap.defaultModel) : t('模型：CLI 預設')}</option>
+        {!defaultModelOpt && <option value="">{cap?.defaultModel || t('模型：CLI 預設')}</option>}
         {hasCustomModel && <option value={c.model}>{c.model}</option>}
         {models.map((m) => (
           <option key={m.id} value={m.id}>

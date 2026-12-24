@@ -53,6 +53,7 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
   let defaultModel: string | undefined
   let defaultMode: string | undefined
   let defaultEffort: string | undefined
+  const modelEffortOverrides = new Map<string, string>()
 
   const claudeSettingsPaths: string[] = []
   if (cwd && existsSync(cwd)) {
@@ -65,6 +66,16 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
       const settings = JSON.parse(await fs.readFile(cfgPath, 'utf8'))
       if (!defaultModel && typeof settings.model === 'string' && settings.model.trim()) {
         defaultModel = settings.model.trim()
+      }
+      if (!defaultEffort && typeof settings.effortLevel === 'string' && settings.effortLevel.trim()) {
+        defaultEffort = settings.effortLevel.trim()
+      }
+      if (settings.modelSettings && typeof settings.modelSettings === 'object') {
+        for (const [mId, mCfg] of Object.entries<any>(settings.modelSettings)) {
+          if (!modelEffortOverrides.has(mId) && typeof mCfg?.effortLevel === 'string' && mCfg.effortLevel.trim()) {
+            modelEffortOverrides.set(mId, mCfg.effortLevel.trim())
+          }
+        }
       }
       const permMode =
         typeof settings.permissions?.defaultMode === 'string'
@@ -148,6 +159,27 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
       { id: 'sonnet', name: 'Claude Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
       { id: 'haiku', name: 'Claude Haiku' }
     )
+  }
+
+  for (const m of models) {
+    const override = modelEffortOverrides.get(m.id)
+    if (override && (!m.efforts || m.efforts.includes(override))) {
+      m.defaultEffort = override
+    }
+  }
+  if (defaultModel) {
+    const def = defaultModel.toLowerCase()
+    const matched =
+      models.find((m) => m.id === defaultModel || m.name.toLowerCase() === def) ??
+      models.find((m) => m.id.toLowerCase().includes(def) || m.name.toLowerCase().includes(def))
+    if (matched) {
+      // 別名（如 opus / sonnet）展開為清單中對應的最新型號名稱，讓 UI 直接顯示實際版本
+      if (matched.id !== defaultModel) defaultModel = matched.name
+      if (matched.defaultEffort) defaultEffort = matched.defaultEffort
+    } else if (!defaultEffort) {
+      const directOverride = modelEffortOverrides.get(defaultModel)
+      if (directOverride) defaultEffort = directOverride
+    }
   }
 
   return {
@@ -276,11 +308,13 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
       if (parsed.effort) defaultEffort = parsed.effort
     }
     const rawMode =
-      typeof settings.mode === 'string' && settings.mode.trim()
-        ? settings.mode.trim()
-        : typeof settings.defaultMode === 'string' && settings.defaultMode.trim()
-          ? settings.defaultMode.trim()
-          : ''
+      typeof settings.agentMode === 'string' && settings.agentMode.trim()
+        ? settings.agentMode.trim()
+        : typeof settings.mode === 'string' && settings.mode.trim()
+          ? settings.mode.trim()
+          : typeof settings.defaultMode === 'string' && settings.defaultMode.trim()
+            ? settings.defaultMode.trim()
+            : ''
     if (rawMode && AGY_MODES().some((m) => m.id === rawMode)) {
       defaultMode = rawMode
     }
@@ -490,7 +524,7 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
   const codexHome = codexHomeDir()
   let defaultModel: string | undefined
   let defaultEffort: string | undefined
-  let defaultMode = 'auto'
+  let defaultMode = 'default'
 
   try {
     const toml = await fs.readFile(join(codexHome, 'config.toml'), 'utf8')
@@ -504,6 +538,12 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
     const sandboxMode = sm?.[1]?.trim()
     if (approvalPolicy === 'never' && sandboxMode === 'danger-full-access') {
       defaultMode = 'bypass'
+    } else if (approvalPolicy === 'never' && sandboxMode === 'workspace-write') {
+      defaultMode = 'full-auto'
+    } else if (approvalPolicy === 'on-request' && sandboxMode === 'read-only') {
+      defaultMode = 'read-only'
+    } else if (approvalPolicy === 'on-request' && sandboxMode === 'workspace-write') {
+      defaultMode = 'auto'
     } else if (approvalPolicy || sandboxMode) {
       defaultMode = 'default'
     }

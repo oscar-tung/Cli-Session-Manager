@@ -21,7 +21,6 @@ import {
   getState,
   isOrchestratorActive,
   mutate,
-  rememberOption,
   showToast,
   updateChat,
   type ChatViewState,
@@ -140,8 +139,6 @@ export function commitOrchestratorSelection(c: ChatViewState, draft: Orchestrato
     d.model = 'orchestrator'
     d.orchestrator = sel
   })
-  rememberOption('model', c.provider, 'orchestrator')
-  localStorage.setItem('opt:orch:agy', JSON.stringify(sel))
   closeDrawer()
   showToast(t('已切換 Orchestrator：{0}', formatOrchSummary(getState().capabilities[c.provider], sel, true)))
 }

@@ -342,8 +342,3 @@ export function setDraft(key: string, text: string): void {
     s.slashHidden = false
   })
 }
-
-/** 持久化每個 provider 的輸入框選項（model / effort），讓新對話沿用。 */
-export function rememberOption(kind: 'model' | 'effort', p: ProviderId, value: string): void {
-  localStorage.setItem(`opt:${kind}:${p}`, value)
-}

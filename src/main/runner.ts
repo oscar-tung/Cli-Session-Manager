@@ -153,15 +153,16 @@ export class StreamRunner {
       const requestId = String(obj.request_id || '')
       if (!requestId) return
       const req = obj.request
-      const toolName = String(req.display_name || req.tool_name || 'tool')
+      const rawTool = String(req.tool_name || '')
+      const displayTool = String(req.display_name || rawTool || 'tool')
+      const toolName = translateClaudeToolName(rawTool, displayTool)
       const detail =
-        summarizeToolArgs(String(req.tool_name || toolName), req.input) ||
+        summarizeToolArgs(rawTool || displayTool, req.input) ||
         (typeof req.input === 'string'
           ? req.input
           : req.input
             ? JSON.stringify(req.input, null, 2)
             : undefined)
-      const rawTool = String(req.tool_name || '')
       const isEditTool =
         /^(Edit|Write|MultiEdit|NotebookEdit)$/i.test(rawTool) ||
         (Array.isArray(req.permission_suggestions) &&
@@ -171,7 +172,7 @@ export class StreamRunner {
         { optionId: 'allow', name: t('允許一次'), kind: 'allow_once' }
       ]
       if (isEditTool) {
-        options.push({ optionId: '__accept_edits__', name: t('允許並自動接受本對話編輯'), kind: 'allow_always' })
+        options.push({ optionId: '__accept_edits__', name: t('本對話自動允許編輯'), kind: 'allow_always' })
       } else if (Array.isArray(req.permission_suggestions) && req.permission_suggestions.length > 0) {
         options.push({ optionId: 'allow_always', name: t('總是允許'), kind: 'allow_always' })
       }
@@ -380,4 +381,13 @@ function buildClaudeArgs(o: SendPromptOptions): string[] {
   if (o.mode && SAFE_TOKEN.test(o.mode)) args.push('--permission-mode', o.mode)
   if (o.effort && SAFE_TOKEN.test(o.effort)) args.push('--effort', o.effort)
   return args
+}
+
+function translateClaudeToolName(rawTool: string, displayTool: string): string {
+  if (/^(Edit|Write|MultiEdit|NotebookEdit)$/i.test(rawTool)) return t('修改檔案')
+  if (/^Bash$/i.test(rawTool)) return t('執行指令')
+  if (/^Read$/i.test(rawTool)) return t('讀取檔案')
+  if (/^(Glob|Grep)$/i.test(rawTool)) return t('搜尋')
+  if (/^(WebFetch|WebSearch)$/i.test(rawTool)) return t('網路存取')
+  return displayTool
 }

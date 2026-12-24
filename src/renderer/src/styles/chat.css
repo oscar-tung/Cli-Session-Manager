@@ -49,6 +49,7 @@
   display: flex;
   flex-direction: column;
   position: relative;
+  container-type: inline-size;
 }
 #chat-pane[hidden] {
   display: none;
@@ -62,7 +63,7 @@
   user-select: text;
 }
 .cli-stream {
-  max-width: 960px;
+  max-width: var(--chat-max-w);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -461,8 +462,7 @@
 
 /* 輸入框上方 CLI 風格的排隊文字：一行淡色文字，沒有控制項 */
 .queue-bar {
-  max-width: 960px;
-  margin: 0 auto 6px;
+  margin-bottom: 6px;
   padding: 2px 12px;
   display: flex;
   align-items: baseline;
@@ -497,12 +497,13 @@
 #composer-wrap {
   position: relative;
   flex: none;
-  padding: 6px 24px 14px;
+  width: calc(100% - 48px);
+  max-width: var(--chat-max-w);
+  margin: 0 auto;
+  padding: 6px 0 14px;
   background: var(--bg);
 }
 .composer-card {
-  max-width: 960px;
-  margin: 0 auto;
   background: #2a2d33;
   border: 1.5px solid #404550;
   border-radius: 12px;
@@ -713,11 +714,9 @@
 #slash-menu,
 #mention-menu {
   position: absolute;
-  left: 24px;
-  right: 24px;
+  left: 0;
+  right: 0;
   bottom: calc(100% - 2px);
-  max-width: 960px;
-  margin: 0 auto;
   max-height: 260px;
   overflow-y: auto;
   background: #24272d;
