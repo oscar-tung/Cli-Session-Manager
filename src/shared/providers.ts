@@ -35,7 +35,7 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
   codex: {
     id: 'codex',
     name: 'Codex',
-    defaultMode: 'full-auto',
+    defaultMode: 'default',
     installHint: 'npm install -g @openai/codex',
     resumeArgs: (id) => ['resume', id],
     supportsAgentsCmd: false,

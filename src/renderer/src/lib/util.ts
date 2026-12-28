@@ -12,7 +12,7 @@ export function shortPath(p: string): string {
   const h = api.homeDir
   return p.toLowerCase().startsWith(h.toLowerCase()) ? '~' + p.slice(h.length) : p
 }
-export function normalizePath(p: string): string {
+function normalizePath(p: string): string {
   return p.replace(/[\\/]+$/, '')
 }
 export function isHomeDir(cwd: string): boolean {

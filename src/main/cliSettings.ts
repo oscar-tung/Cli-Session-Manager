@@ -12,8 +12,7 @@ import type { CliSettingItem, ProviderId } from '../shared/types'
 import { t } from '../shared/i18n'
 import { getClaudeConfig, setClaudeConfig } from './claudeLocal'
 import { userConfigFile } from './cliPaths'
-import { CodexAppClient } from './codexAppClient'
-import { withTimeout } from './procUtil'
+import { withCodexClient } from './codexAppClient'
 
 type Schema = Omit<CliSettingItem, 'value'>
 const bool = (key: string, label: string): Schema => ({ key, label, kind: 'bool', options: ['true', 'false'] })
@@ -107,6 +106,10 @@ const CODEX: Schema[] = [
   pick('model_verbosity', '回覆詳細度', ['low', 'medium', 'high']),
   bool('hide_agent_reasoning', '隱藏思考過程'),
   pick('file_opener', '點檔案連結時用哪個編輯器開啟', ['vscode', 'vscode-insiders', 'windsurf', 'cursor', 'none']),
+  pick('service_tier', '服務速度層級', ['fast']),
+  text('instructions', '全域系統指引（記憶指令）'),
+  text('compact_prompt', '壓縮對話摘要提示詞'),
+  text('developer_instructions', '開發者補充指引'),
   text('review_model', '/review 使用的模型')
 ]
 
@@ -144,15 +147,6 @@ function readJsonc(file: string): Record<string, unknown> {
   }
 }
 
-async function withCodex<T>(fn: (c: CodexAppClient) => Promise<T>): Promise<T> {
-  const client = new CodexAppClient()
-  try {
-    return await withTimeout(fn(client), 20000)
-  } finally {
-    client.shutdown()
-  }
-}
-
 export async function getCliSettings(provider: ProviderId): Promise<CliSettingItem[]> {
   if (provider === 'claude') {
     return (await getClaudeConfig()).map((c) => ({
@@ -165,7 +159,7 @@ export async function getCliSettings(provider: ProviderId): Promise<CliSettingIt
   }
   const schema = SCHEMAS[provider] ?? []
   const current =
-    provider === 'codex' ? await withCodex((c) => c.readConfig()) : readJsonc(userConfigFile(provider))
+    provider === 'codex' ? await withCodexClient((c) => c.readConfig()) : readJsonc(userConfigFile(provider))
   return schema.map((s) => ({ ...s, value: show(current[s.key]) }))
 }
 
@@ -190,7 +184,7 @@ export async function setCliSetting(provider: ProviderId, key: string, raw: stri
   } else value = v
 
   if (provider === 'codex') {
-    await withCodex((c) => c.writeConfig(key, value ?? null))
+    await withCodexClient((c) => c.writeConfig(key, value ?? null))
   } else {
     const file = userConfigFile(provider)
     const before = existsSync(file) ? await fs.readFile(file, 'utf8') : '{}\n'

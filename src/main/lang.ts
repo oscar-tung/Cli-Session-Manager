@@ -3,8 +3,8 @@
  * 必須是 index.ts 第一個 import，讓其他模組載入時就是正確的語言。
  */
 import { app } from 'electron'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { detectLang, setLang, type Lang } from '../shared/i18n'
 
 const file = () => join(app.getPath('userData'), 'preferences.json')
@@ -23,7 +23,9 @@ setLang(saved === 'zh-TW' || saved === 'en' ? saved : detectLang(Intl.DateTimeFo
 export function saveLang(lang: Lang): void {
   setLang(lang)
   try {
-    writeFileSync(file(), JSON.stringify({ ...readPrefs(), lang }, null, 2))
+    const target = file()
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, JSON.stringify({ ...readPrefs(), lang }, null, 2))
   } catch {
     /* 寫不進去就只在這次執行有效 */
   }

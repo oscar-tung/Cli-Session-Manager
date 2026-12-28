@@ -1,13 +1,14 @@
-import { execFile } from 'node:child_process'
 import { existsSync, promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { parse as parseJsoncTree, type ParseError } from 'jsonc-parser'
 import type { ModeOption, ModelOption, OrchestratorConfig, ProviderCapabilities, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
-import { CodexAppClient } from './codexAppClient'
+import { withCodexClient, type CodexAppClient } from './codexAppClient'
 import { agyDir as agyCliDir, claudeDir, codexHome as codexHomeDir, opencodeConfigDir, opencodeStateDir } from './cliPaths'
 import { getShellEnv } from './shellEnv'
-import { withTimeout } from './procUtil'
+import { execFileWithKillTree } from './procUtil'
+import { stripAnsi } from './validate'
 import { t } from '../shared/i18n'
 
 const CLAUDE_MODES = (): ModeOption[] => [
@@ -20,8 +21,9 @@ const CLAUDE_MODES = (): ModeOption[] => [
 ]
 
 const AGY_MODES = (): ModeOption[] => [
-  { id: 'auto', name: 'auto', description: t('自動執行工具與程式碼修改') },
+  { id: 'default', name: 'default', description: t('依權限設定，修改檔案與執行指令前先詢問') },
   { id: 'accept-edits', name: 'accept-edits', description: t('自動接受檔案編輯') },
+  { id: 'auto', name: 'auto', description: t('自動執行安全操作，不可逆操作前先詢問') },
   { id: 'plan', name: 'plan', description: t('先進行調查與規劃，不直接修改') }
 ]
 
@@ -53,6 +55,7 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
   let defaultModel: string | undefined
   let defaultMode: string | undefined
   let defaultEffort: string | undefined
+  const modelEffortOverrides = new Map<string, string>()
 
   const claudeSettingsPaths: string[] = []
   if (cwd && existsSync(cwd)) {
@@ -65,6 +68,16 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
       const settings = JSON.parse(await fs.readFile(cfgPath, 'utf8'))
       if (!defaultModel && typeof settings.model === 'string' && settings.model.trim()) {
         defaultModel = settings.model.trim()
+      }
+      if (!defaultEffort && typeof settings.effortLevel === 'string' && settings.effortLevel.trim()) {
+        defaultEffort = settings.effortLevel.trim()
+      }
+      if (settings.modelSettings && typeof settings.modelSettings === 'object') {
+        for (const [mId, mCfg] of Object.entries<any>(settings.modelSettings)) {
+          if (!modelEffortOverrides.has(mId) && typeof mCfg?.effortLevel === 'string' && mCfg.effortLevel.trim()) {
+            modelEffortOverrides.set(mId, mCfg.effortLevel.trim())
+          }
+        }
       }
       const permMode =
         typeof settings.permissions?.defaultMode === 'string'
@@ -93,17 +106,19 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
 
   const models: ModelOption[] = []
   const seen = new Set<string>()
+  const aliasTargets = new Map<string, string>()
+  let catalogStateModel: string | undefined
   const catalogDir = join(claudeDir(), 'cache', 'model-catalog')
 
   try {
     const files = await fs.readdir(catalogDir)
     // 優先使用最新的 `-cc.json`（Claude Code 介面），其次是 `-ccd.json`
     const jsonFiles = files.filter((f) => f.endsWith('-cc.json') || f.endsWith('-ccd.json'))
-    const scored: { file: string; fetchedAt: number; isCc: boolean }[] = []
+    const scored: { raw: any; fetchedAt: number; isCc: boolean }[] = []
     for (const f of jsonFiles) {
       try {
         const raw = JSON.parse(await fs.readFile(join(catalogDir, f), 'utf8'))
-        scored.push({ file: f, fetchedAt: Number(raw.fetchedAt) || 0, isCc: f.endsWith('-cc.json') })
+        scored.push({ raw, fetchedAt: Number(raw.fetchedAt) || 0, isCc: f.endsWith('-cc.json') })
       } catch {
         /* 忽略 */
       }
@@ -111,23 +126,38 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
     scored.sort((a, b) => b.fetchedAt - a.fetchedAt || Number(b.isCc) - Number(a.isCc))
 
     for (const item of scored) {
-      const raw = JSON.parse(await fs.readFile(join(catalogDir, item.file), 'utf8'))
+      const raw = item.raw
       const list = raw?.catalog?.config?.models
       const stateModel = raw?.catalog?.state?.model
-      if (!defaultModel && typeof stateModel === 'string') defaultModel = stateModel
+      if (!catalogStateModel && typeof stateModel === 'string' && stateModel.trim()) {
+        catalogStateModel = stateModel.trim()
+      }
       if (!defaultEffort && typeof raw?.catalog?.state?.thinking?.effort === 'string') {
         defaultEffort = raw.catalog.state.thinking.effort
+      }
+      const rawAliases = raw?.catalog?.config?.provider_alias_targets
+      if (rawAliases && typeof rawAliases === 'object') {
+        for (const [alias, entry] of Object.entries<any>(rawAliases)) {
+          const key = alias.toLowerCase()
+          if (!aliasTargets.has(key) && typeof entry?.default === 'string' && entry.default.trim()) {
+            aliasTargets.set(key, entry.default.trim())
+          }
+        }
       }
       if (!Array.isArray(list)) continue
       for (const m of list) {
         if (!m?.id || seen.has(m.id)) continue
+        if (m?.disabled === true || m?.section === 'deprecated') continue
         seen.add(m.id)
         const efforts =
           m.thinking?.type === 'effort' && Array.isArray(m.thinking.effort_options)
             ? m.thinking.effort_options.map((e: any) => String(e.id)).filter(Boolean)
             : undefined
         const defEff =
-          m.thinking?.effort_options?.find((e: any) => e?.admin_default || e?.badge?.message === 'Default')?.id ||
+          (typeof m.runtime?.default_effort === 'string' && m.runtime.default_effort.trim()) ||
+          m.thinking?.effort_options?.find(
+            (e: any) => e?.admin_default || e?.badge?.message === 'Default' || e?.badge?.message === 'Recommended'
+          )?.id ||
           undefined
         models.push({
           id: String(m.id),
@@ -142,12 +172,37 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
     /* 使用下方的備援 */
   }
 
+  if (!defaultModel && catalogStateModel) {
+    defaultModel = catalogStateModel
+  }
+
   if (models.length === 0) {
     models.push(
       { id: 'opus', name: 'Claude Opus', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
       { id: 'sonnet', name: 'Claude Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
       { id: 'haiku', name: 'Claude Haiku' }
     )
+  }
+
+  for (const m of models) {
+    const override = modelEffortOverrides.get(m.id)
+    if (override && (!m.efforts || m.efforts.includes(override))) {
+      m.defaultEffort = override
+    }
+  }
+  if (defaultModel) {
+    const def = defaultModel.toLowerCase()
+    const aliasId = aliasTargets.get(def)
+    const matched =
+      (aliasId ? models.find((m) => m.id === aliasId) : undefined) ??
+      models.find((m) => m.id === defaultModel || m.name.toLowerCase() === def)
+    if (matched) {
+      if (matched.id !== defaultModel) defaultModel = matched.name
+      if (matched.defaultEffort) defaultEffort = matched.defaultEffort
+    } else if (!defaultEffort) {
+      const directOverride = modelEffortOverrides.get(aliasId ?? defaultModel)
+      if (directOverride) defaultEffort = directOverride
+    }
   }
 
   return {
@@ -172,14 +227,16 @@ async function fetchAgyLiveModels(): Promise<ModelOption[]> {
   const resolved = resolveCliBinary('agy', env)
   if (!resolved) return []
 
-  const stdout = await new Promise<string>((resolve) => {
-    execFile(
-      resolved.file,
-      [...resolved.prefixArgs, 'models'],
-      { env: env as NodeJS.ProcessEnv, timeout: 6000, windowsHide: true },
-      (err, out) => resolve(err ? '' : out || '')
-    )
-  })
+  let stdout = ''
+  try {
+    const res = await execFileWithKillTree(resolved.file, [...resolved.prefixArgs, 'models'], {
+      env: env as NodeJS.ProcessEnv,
+      timeoutMs: 6000
+    })
+    if (res.code === 0) stdout = res.stdout
+  } catch {
+    return []
+  }
   if (!stdout.trim()) return []
 
   const grouped = new Map<string, { id: string; name: string; efforts: Set<string> }>()
@@ -276,11 +333,13 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
       if (parsed.effort) defaultEffort = parsed.effort
     }
     const rawMode =
-      typeof settings.mode === 'string' && settings.mode.trim()
-        ? settings.mode.trim()
-        : typeof settings.defaultMode === 'string' && settings.defaultMode.trim()
-          ? settings.defaultMode.trim()
-          : ''
+      typeof settings.agentMode === 'string' && settings.agentMode.trim()
+        ? settings.agentMode.trim()
+        : typeof settings.mode === 'string' && settings.mode.trim()
+          ? settings.mode.trim()
+          : typeof settings.defaultMode === 'string' && settings.defaultMode.trim()
+            ? settings.defaultMode.trim()
+            : ''
     if (rawMode && AGY_MODES().some((m) => m.id === rawMode)) {
       defaultMode = rawMode
     }
@@ -387,7 +446,6 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
   const finalModels: ModelOption[] = []
 
   if (orchIds.length > 0 && regularModels.length > 0) {
-    const baseModelId = orchIds.includes('gemini-pro-orchestrator') ? 'gemini-pro-orchestrator' : orchIds[0]
     const pickOrdered = (preferredIds: string[]) => {
       const picked = preferredIds
         .map((id) => regularModels.find((m) => m.id === id))
@@ -413,8 +471,16 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
       effort: defaultOrchEffort(executors[0].efforts)
     }
 
+    const baseModelId =
+      defPlanner.model.includes('neon') && orchIds.includes('gemini-pro-orchestrator-neon')
+        ? 'gemini-pro-orchestrator-neon'
+        : orchIds.includes('gemini-pro-orchestrator')
+          ? 'gemini-pro-orchestrator'
+          : orchIds[0]
+
     orchestrator = {
       baseModelId,
+      variantModelIds: orchIds,
       planners,
       executors,
       defaults: {
@@ -474,15 +540,12 @@ let codexModelCache: { at: number; value: CodexModelList } | undefined
 /** 向 app-server 查詢帳號實際可用的模型（快取 10 分鐘，每次查詢要啟動一個 app-server）。 */
 async function listCodexModels(): Promise<CodexModelList | undefined> {
   if (codexModelCache && Date.now() - codexModelCache.at < 10 * 60 * 1000) return codexModelCache.value
-  const client = new CodexAppClient()
   try {
-    const value = await withTimeout(client.listModels(), 15000)
+    const value = await withCodexClient((c) => c.listModels(), 15000)
     if (value.models.length) codexModelCache = { at: Date.now(), value }
     return value
   } catch {
     return undefined // 未安裝或查詢失敗時只列設定檔的模型
-  } finally {
-    client.shutdown()
   }
 }
 
@@ -490,7 +553,7 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
   const codexHome = codexHomeDir()
   let defaultModel: string | undefined
   let defaultEffort: string | undefined
-  let defaultMode = 'auto'
+  let defaultMode = 'default'
 
   try {
     const toml = await fs.readFile(join(codexHome, 'config.toml'), 'utf8')
@@ -504,8 +567,12 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
     const sandboxMode = sm?.[1]?.trim()
     if (approvalPolicy === 'never' && sandboxMode === 'danger-full-access') {
       defaultMode = 'bypass'
-    } else if (approvalPolicy || sandboxMode) {
-      defaultMode = 'default'
+    } else if (approvalPolicy === 'never' && sandboxMode === 'workspace-write') {
+      defaultMode = 'full-auto'
+    } else if (approvalPolicy === 'on-request' && sandboxMode === 'read-only') {
+      defaultMode = 'read-only'
+    } else if (approvalPolicy === 'on-request' && sandboxMode === 'workspace-write') {
+      defaultMode = 'auto'
     }
   } catch {
     /* 忽略 */
@@ -535,13 +602,10 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
 }
 
 // ================================================================ OpenCode CLI
-const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[A-Za-z]/g
-
 function parseJsonc(raw: string): any {
-  const stripped = raw
-    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (m) => (m.startsWith('"') ? m : ''))
-    .replace(/,\s*([}\]])/g, '$1')
-  return JSON.parse(stripped)
+  const errors: ParseError[] = []
+  const out = parseJsoncTree(raw, errors, { allowTrailingComma: true })
+  return errors.length === 0 ? out : {}
 }
 
 async function loadOpencodeCapabilities(cwd?: string): Promise<ProviderCapabilities> {
@@ -622,22 +686,14 @@ async function loadOpencodeCapabilities(cwd?: string): Promise<ProviderCapabilit
     const resolved = resolveCliBinary('opencode', env)
     if (resolved) {
       const execCwd = cwd && existsSync(cwd) ? cwd : home
-      const stdout = await new Promise<string>((resolve) => {
-        execFile(
-          resolved.file,
-          [...resolved.prefixArgs, 'models'],
-          {
-            cwd: execCwd,
-            env: { ...(env as NodeJS.ProcessEnv), NO_COLOR: '1', FORCE_COLOR: '0' },
-            timeout: 20000,
-            maxBuffer: 4 * 1024 * 1024,
-            windowsHide: true
-          },
-          (_err, out) => resolve(out || '')
-        )
+      const { stdout } = await execFileWithKillTree(resolved.file, [...resolved.prefixArgs, 'models'], {
+        cwd: execCwd,
+        env: { ...(env as NodeJS.ProcessEnv), NO_COLOR: '1', FORCE_COLOR: '0' },
+        timeoutMs: 20000,
+        maxBuffer: 4 * 1024 * 1024
       })
       for (const rawLine of stdout.split(/\r?\n/)) {
-        const line = rawLine.replace(ANSI_ESCAPE_RE, '').trim()
+        const line = stripAnsi(rawLine).trim()
         if (/^[^\s/]+\/[^\s]+$/.test(line)) {
           add({ id: line, name: line })
         }

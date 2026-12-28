@@ -1,8 +1,13 @@
 import type { McpRunResult, McpServerInfo, ProviderId } from '../shared/types'
 import { execCliCapture } from './cliExec'
+import { hasControlChars } from './validate'
+import { t } from '../shared/i18n'
 
 /** 透過官方 CLI 執行檔執行 `<cli> mcp <args...>`（不經 shell、不開主控台視窗）。 */
-export function runMcp(provider: ProviderId, args: string[], cwd?: string, timeoutMs = 60000): Promise<McpRunResult> {
+export async function runMcp(provider: ProviderId, args: string[], cwd?: string, timeoutMs = 60000): Promise<McpRunResult> {
+  if (args.length === 0 || args.some((a) => !a || hasControlChars(a))) {
+    return { code: 1, output: t('不支援的子指令：{0}', args[0] || t('(空)')) }
+  }
   return execCliCapture(provider, ['mcp', ...args], cwd, timeoutMs)
 }
 

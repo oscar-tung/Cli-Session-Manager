@@ -3,8 +3,8 @@ import { join, resolve, sep } from 'node:path'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
 import { codexHome } from '../cliPaths'
 import { summarizeToolArgs } from '../toolSummary'
+import { oneLine, UUID } from '../validate'
 
-const UUID_EXACT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const UUID_TAIL = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
 const HEAD_BYTES = 512 * 1024
 
@@ -37,6 +37,13 @@ export async function listCodexSessions(): Promise<SessionInfo[]> {
   const root = sessionsRoot()
   const files: string[] = []
   await collectJsonl(root, files)
+  const seenFiles = new Set(files)
+  for (const k of cache.keys()) {
+    if (!seenFiles.has(k)) cache.delete(k)
+  }
+  for (const [id, f] of fileIndex.entries()) {
+    if (!seenFiles.has(f)) fileIndex.delete(id)
+  }
   if (files.length === 0) return []
 
   const results = await Promise.all(files.map((f) => readSession(f).catch(() => null)))
@@ -89,7 +96,7 @@ async function parseSession(
       continue
     }
     if (o.type === 'session_meta' && o.payload) {
-      if (typeof o.payload.id === 'string' && UUID_EXACT.test(o.payload.id)) id = o.payload.id
+      if (typeof o.payload.id === 'string' && UUID.test(o.payload.id)) id = o.payload.id
       if (!cwd && typeof o.payload.cwd === 'string') cwd = o.payload.cwd
     } else if (o.type === 'turn_context' && o.payload) {
       if (!cwd && typeof o.payload.cwd === 'string') cwd = o.payload.cwd
@@ -112,7 +119,7 @@ async function parseSession(
   return {
     id,
     provider: 'codex',
-    title: oneLine(firstUser || '(untitled)'),
+    title: oneLine(firstUser || '(untitled)', 120),
     cwd,
     updatedAt: stat.mtimeMs,
     sizeBytes: stat.size
@@ -145,13 +152,8 @@ function cleanUserText(raw: unknown): string | undefined {
   return t
 }
 
-function oneLine(s: string): string {
-  const l = s.replace(/\s+/g, ' ').trim()
-  return l.length > 120 ? l.slice(0, 117) + '…' : l
-}
-
 export async function deleteCodexSession(id: string): Promise<void> {
-  if (!UUID_EXACT.test(id)) throw new Error('Invalid session id')
+  if (!UUID.test(id)) throw new Error('Invalid session id')
   const root = resolve(sessionsRoot())
   let target = fileIndex.get(id)
   if (!target) {
@@ -223,7 +225,7 @@ export async function loadCodexTranscript(
       currentAssistant.tools!.push({
         id: o.payload.call_id || `tc-${currentAssistant.tools!.length}`,
         name: o.payload.name || 'tool',
-        summary: summarizeToolArgs(o.payload.name || '', o.payload.arguments),
+        summary: summarizeToolArgs(o.payload.arguments),
         status: 'done'
       })
     }

@@ -1,11 +1,11 @@
-import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { ALL_PROVIDERS, PROVIDERS } from '../shared/providers'
 import type { CliStatus, ProviderId } from '../shared/types'
+import { execFileWithKillTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 
-export interface ResolvedCli {
+interface ResolvedCli {
   file: string
   prefixArgs: string[]
 }
@@ -100,19 +100,18 @@ async function probeCli(provider: ProviderId, env: NodeJS.ProcessEnv): Promise<C
   if (!resolved) {
     return { provider, installed: false, installHint: hint }
   }
-  return new Promise<CliStatus>((res) => {
-    execFile(
+  try {
+    const { code, stdout, stderr } = await execFileWithKillTree(
       resolved.file,
       [...resolved.prefixArgs, '--version'],
-      { env, timeout: 8000, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (err) {
-          res({ provider, installed: false, installHint: hint })
-          return
-        }
-        const ver = (stdout || stderr || '').trim().split(/\r?\n/)[0]?.trim()
-        res({ provider, installed: true, version: ver || undefined, installHint: hint })
-      }
+      { env, timeoutMs: 8000 }
     )
-  })
+    if (code !== 0) {
+      return { provider, installed: false, installHint: hint }
+    }
+    const ver = (stdout || stderr || '').trim().split(/\r?\n/)[0]?.trim()
+    return { provider, installed: true, version: ver || undefined, installHint: hint }
+  } catch {
+    return { provider, installed: false, installHint: hint }
+  }
 }

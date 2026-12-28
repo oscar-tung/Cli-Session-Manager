@@ -1,4 +1,6 @@
-export function summarizeToolArgs(_name: string, input: any): string | undefined {
+import { oneLine } from './validate'
+
+export function summarizeToolArgs(input: any): string | undefined {
   if (!input) return undefined
   let obj = input
   if (typeof input === 'string') {
@@ -29,9 +31,4 @@ export function summarizeToolArgs(_name: string, input: any): string | undefined
   const firstVal = obj[keys[0]]
   if (typeof firstVal === 'string') return `${keys[0]}: ${oneLine(firstVal, 70)}`
   return undefined
-}
-
-function oneLine(s: string, max: number): string {
-  const clean = s.replace(/\s+/g, ' ').trim()
-  return clean.length > max ? clean.slice(0, max - 1) + '…' : clean
 }

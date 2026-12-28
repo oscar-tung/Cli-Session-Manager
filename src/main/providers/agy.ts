@@ -1,14 +1,14 @@
-import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
 import { resolveCliBinary } from '../cliDetect'
 import { agyDir } from '../cliPaths'
+import { execFileWithKillTree } from '../procUtil'
 import { getShellEnv } from '../shellEnv'
 import { summarizeToolArgs } from '../toolSummary'
+import { UUID } from '../validate'
 import { t } from '../../shared/i18n'
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ROW =
   /^([0-9a-f-]{36})\s+([\d.]+)\s*([KMGT]?B)\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)\s+(\S+)\s*(.*)$/i
 const UNIT: Record<string, number> = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 }
@@ -17,17 +17,12 @@ async function runAgy(args: string[]): Promise<string | null> {
   const env = await getShellEnv()
   const resolved = resolveCliBinary('agy', env)
   if (!resolved) return null
-  return new Promise((resolve, reject) => {
-    execFile(
-      resolved.file,
-      [...resolved.prefixArgs, ...args],
-      { env, timeout: 30000, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (err) reject(new Error((stderr || err.message).trim()))
-        else resolve(stdout)
-      }
-    )
+  const { code, stdout, stderr } = await execFileWithKillTree(resolved.file, [...resolved.prefixArgs, ...args], {
+    env: env as NodeJS.ProcessEnv,
+    timeoutMs: 30000
   })
+  if (code !== 0) throw new Error((stderr || `agy exited with ${code}`).trim())
+  return stdout
 }
 
 export async function listAgySessions(knownCwd: Record<string, string>): Promise<SessionInfo[]> {
@@ -37,7 +32,7 @@ export async function listAgySessions(knownCwd: Record<string, string>): Promise
   for (const raw of out.split(/\r?\n/)) {
     const m = ROW.exec(raw.trim())
     if (!m) continue
-    const [, id, size, unit, modified, status, title] = m
+    const [, id, size, unit, modified, , title] = m
     const t = title.trim()
     let cwd: string | undefined = knownCwd[id]
     if (!cwd) {
@@ -49,8 +44,7 @@ export async function listAgySessions(knownCwd: Record<string, string>): Promise
       title: !t || t === '(untitled)' ? '(untitled)' : t,
       cwd,
       updatedAt: new Date(modified.replace(' ', 'T')).getTime(),
-      sizeBytes: Math.round(parseFloat(size) * (UNIT[unit.toUpperCase()] ?? 1)),
-      status
+      sizeBytes: Math.round(parseFloat(size) * (UNIT[unit.toUpperCase()] ?? 1))
     })
   }
   return sessions.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -85,6 +79,7 @@ export async function deleteAgySession(id: string): Promise<void> {
   if (!UUID.test(id)) throw new Error('Invalid conversation id')
   const res = await runAgy(['conversations', 'clean', '--yes', id])
   if (res === null) throw new Error(t('Antigravity CLI (agy) 未安裝'))
+  agyCwdCache.delete(id)
 }
 
 export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMessage[]; cwd?: string }> {
@@ -112,7 +107,7 @@ export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMes
 
     if (!cwd && typeof o.content === 'string') {
       const cwdMatch = o.content.match(/Command Working Directory:\s*([^\r\n<"]+)/)
-      if (cwdMatch?.[1]) cwd = cwdMatch[1].trim().replace(/\\\\/g, '\\')
+      if (cwdMatch?.[1]) cwd = cwdMatch[1].trim()
     }
 
     if (o.type === 'USER_INPUT' && o.source === 'USER_EXPLICIT' && typeof o.content === 'string') {
@@ -147,7 +142,7 @@ export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMes
           currentAssistant.tools!.push({
             id: `${o.step_index}-${tc.name}-${currentAssistant.tools!.length}`,
             name: tc.name,
-            summary: summarizeToolArgs(tc.name, tc.args),
+            summary: summarizeToolArgs(tc.args),
             status: 'done'
           })
         }

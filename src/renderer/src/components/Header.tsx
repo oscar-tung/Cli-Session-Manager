@@ -6,7 +6,12 @@ import { currentMode, findSession, isInstalled, selectActiveChat, useStore } fro
 import { t } from '../../../shared/i18n'
 
 export function Header() {
-  const c = useStore(selectActiveChat)
+  const hasChat = useStore((s) => Boolean(selectActiveChat(s)))
+  const provider = useStore((s) => selectActiveChat(s)?.provider)
+  const title = useStore((s) => selectActiveChat(s)?.title ?? '')
+  const cwd = useStore((s) => selectActiveChat(s)?.cwd)
+  const sessionId = useStore((s) => selectActiveChat(s)?.sessionId)
+  const running = useStore((s) => selectActiveChat(s)?.running ?? false)
   const session = useStore((s) => (s.activeKey ? findSession(s, s.activeKey) : undefined))
   const mode = useStore((s) => {
     const chat = selectActiveChat(s)
@@ -17,14 +22,14 @@ export function Header() {
     return chat ? isInstalled(s, chat.provider) : false
   })
 
-  if (!c) return <header id="header" hidden />
+  if (!hasChat || !provider) return <header id="header" hidden />
 
   const sub = [
-    providerName(c.provider),
-    c.cwd ? shortPath(c.cwd) : '',
-    session?.id ?? c.sessionId ?? t('新對話'),
+    providerName(provider),
+    cwd ? shortPath(cwd) : '',
+    session?.id ?? sessionId ?? t('新對話'),
     `mode: ${mode}`,
-    c.running ? t('執行中…') : ''
+    running ? t('執行中…') : ''
   ]
     .filter(Boolean)
     .join(' · ')
@@ -32,7 +37,7 @@ export function Header() {
   return (
     <header id="header">
       <div className="h-text">
-        <div id="h-title">{session?.title ?? c.title}</div>
+        <div id="h-title">{session?.title ?? title}</div>
         <div id="h-sub">{sub}</div>
       </div>
       <div className="h-actions">
@@ -53,7 +58,7 @@ export function Header() {
           className="btn"
           title={t('在系統原生終端機開啟此對話')}
           disabled={!installed}
-          onClick={() => void api.openInTerminal(c.provider, c.sessionId, c.cwd)}
+          onClick={() => void api.openInTerminal(provider, sessionId, cwd)}
         >
           {t('>_ 終端機開啟')}
         </button>

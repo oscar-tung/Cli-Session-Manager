@@ -1,21 +1,20 @@
 /** Codex `/diff`：目前工作區相對於 HEAD 的變更，加上尚未追蹤的檔案。 */
-import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { t } from '../shared/i18n'
+import { execFileWithKillTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 
 const MAX = 400 * 1024
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const env = await getShellEnv()
-  return new Promise((resolve, reject) => {
-    execFile(
-      'git',
-      ['-c', 'core.quotepath=false', ...args],
-      { cwd, env: env as NodeJS.ProcessEnv, windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 20000 },
-      (err, stdout, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve(stdout))
-    )
+  const { code, stdout, stderr } = await execFileWithKillTree('git', ['-c', 'core.quotepath=false', ...args], {
+    cwd,
+    env: env as NodeJS.ProcessEnv,
+    timeoutMs: 20000
   })
+  if (code !== 0) throw new Error(String(stderr || `git exited with ${code}`).trim())
+  return stdout
 }
 
 export async function gitDiff(cwd: string): Promise<string> {

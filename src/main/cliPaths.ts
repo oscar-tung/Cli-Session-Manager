@@ -64,6 +64,8 @@ export function userConfigFile(provider: ProviderId): string {
 /** 路徑的顯示形式：家目錄縮寫成 `~`，使用正斜線。 */
 export function tildePath(p: string): string {
   const home = homedir()
-  const rel = p.toLowerCase().startsWith(home.toLowerCase()) ? '~' + p.slice(home.length) : p
+  const matchPrefix = p.toLowerCase().startsWith(home.toLowerCase())
+  const atBoundary = p.length === home.length || p[home.length] === '/' || p[home.length] === '\\'
+  const rel = matchPrefix && atBoundary ? '~' + p.slice(home.length) : p
   return rel.replace(/\\/g, '/')
 }

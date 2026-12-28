@@ -1,13 +1,13 @@
-import { useEffect, useRef } from 'react'
-import type { OrchestratorSelection } from '../../../shared/types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { CliSettingItem, OrchestratorSelection } from '../../../shared/types'
 import { commitOrchestratorSelection, setSettingValue, updateOrchDraftField } from '../actions/drawer'
 import { chooseDrawerChoice, handleDrawerAction, moveDrawerSelection } from '../actions/drawerInput'
+import { api } from '../lib/api'
 import { focusComposer } from '../lib/composer'
 import { renderMarkdown } from '../lib/markdown'
 import { formatOrchSummary, resolveOrchSelection, shortModelName } from '../lib/util'
 import {
   closeDrawer,
-  getState,
   selectActiveChat,
   useStore,
   type ChatViewState,
@@ -20,6 +20,10 @@ import { locale, t } from '../../../shared/i18n'
 export function Drawer() {
   const d = useStore((s) => s.drawer)
   const c = useStore(selectActiveChat)
+  const hasOrch = useStore((s) => {
+    const provider = d ? s.chats[d.chatKey]?.provider : undefined
+    return Boolean(provider && s.capabilities[provider]?.orchestrator)
+  })
   const ref = useRef<HTMLDivElement>(null)
   const open = Boolean(d && c && d.chatKey === c.key)
 
@@ -71,7 +75,7 @@ export function Drawer() {
         <DrawerContent d={d} c={c} />
       </div>
       <div className="drawer-foot">
-        <span>{footHint(d)}</span>
+        <span>{footHint(d, hasOrch)}</span>
         {d.actions && d.actions.length > 0 && (
           <div className="drawer-actions">
             {d.actions.map((a) => (
@@ -95,12 +99,10 @@ export function Drawer() {
   )
 }
 
-function footHint(d: DrawerState): string {
+function footHint(d: DrawerState, hasOrch: boolean): string {
   if (d.loading) return t('Esc 關閉')
   if (d.kind === 'orchestrator' && d.orchDraft) return t('Tab 切換欄位 · ←→ 調整 · Enter 套用 · Esc 關閉')
   if (d.kind === 'picker' && d.choices) {
-    const provider = getState().chats[d.chatKey]?.provider
-    const hasOrch = Boolean(provider && getState().capabilities[provider]?.orchestrator)
     if (d.pickerKind === 'model' && d.choices[d.index]?.value === 'orchestrator' && hasOrch) {
       return t('↑↓ 移動 · Tab 欄位 · ←→ 調整 · Enter 確認 · Esc 關閉')
     }
@@ -188,6 +190,58 @@ function InfoBody({ body }: { body: DrawerBody }) {
       return <pre className="drawer-pre">{body.text}</pre>
     case 'note':
       return <div className="drawer-note">{body.text}</div>
+    case 'groups':
+      if (body.groups.length === 0) {
+        return <div className="drawer-note">{body.emptyText || t('目前沒有項目')}</div>
+      }
+      return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {body.groups.map((grp, gi) => (
+            <div key={gi}>
+              <div className="drawer-title" style={{ fontSize: 12, marginBottom: 4 }}>
+                {grp.title}
+                {grp.subtitle ? <span className="drawer-sub"> · {grp.subtitle}</span> : null}
+              </div>
+              <div className="kv-grid">
+                {grp.items.map((it, ii) => (
+                  <div key={ii} style={{ display: 'contents' }}>
+                    <div className="kv-k" style={{ wordBreak: 'break-all' }}>
+                      {it.label}
+                    </div>
+                    <div className="kv-v" style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ wordBreak: 'break-word' }}>{it.detail || '—'}</span>
+                      {it.filePath && (
+                        <button
+                          type="button"
+                          className="drawer-btn"
+                          style={{ flexShrink: 0 }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void api.openPath(it.filePath!)
+                          }}
+                        >
+                          {t('開啟')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )
+    case 'markdown':
+      return (
+        <>
+          {body.prompt && (
+            <div className="drawer-sub" style={{ marginBottom: 8 }}>
+              {t('問題：{0}', body.prompt)}
+            </div>
+          )}
+          {body.text.trim() ? <MarkdownView md={body.text} /> : <div className="drawer-note">{t('（無文字回覆）')}</div>}
+        </>
+      )
     case 'kv':
       return (
         <>
@@ -296,17 +350,7 @@ function SettingsView({ body }: { body: Extract<DrawerBody, { type: 'settings' }
                 ))}
               </select>
             ) : (
-              <input
-                className="cfg-input"
-                defaultValue={it.value ?? ''}
-                placeholder={t('預設')}
-                inputMode={it.kind === 'number' ? 'numeric' : undefined}
-                disabled={Boolean(body.saving)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') e.currentTarget.blur()
-                }}
-                onBlur={(e) => save(e.currentTarget.value.trim())}
-              />
+              <SettingTextInput provider={body.provider} item={it} disabled={Boolean(body.saving)} canReset={canReset} />
             )}
             {busy && <span className="cfg-busy">…</span>}
           </div>
@@ -316,8 +360,75 @@ function SettingsView({ body }: { body: Extract<DrawerBody, { type: 'settings' }
   )
 }
 
-// ---------------------------------------------------------------- Claude /context
+function SettingTextInput({
+  provider,
+  item,
+  disabled,
+  canReset
+}: {
+  provider: Extract<DrawerBody, { type: 'settings' }>['provider']
+  item: CliSettingItem
+  disabled: boolean
+  canReset: boolean
+}) {
+  const [val, setVal] = useState(item.value ?? '')
+  useEffect(() => {
+    setVal(item.value ?? '')
+  }, [item.key, item.value])
+
+  const commit = async () => {
+    const next = val.trim()
+    if (next === (item.value ?? '')) return
+    if (!next && !canReset) {
+      setVal(item.value ?? '')
+      return
+    }
+    const ok = await setSettingValue(provider, item.key, next)
+    if (!ok) setVal(item.value ?? '')
+  }
+
+  return (
+    <input
+      className="cfg-input"
+      value={val}
+      placeholder={t('預設')}
+      inputMode={item.kind === 'number' ? 'numeric' : undefined}
+      disabled={disabled}
+      onChange={(e) => setVal(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur()
+      }}
+      onBlur={() => {
+        void commit()
+      }}
+    />
+  )
+}
+
+// ---------------------------------------------------------------- Markdown 與 Claude /context
 const CTX_COLORS = ['#7aa2f7', '#bb9af7', '#7dcfff', '#9ece6a', '#e0af68', '#f7768e', '#73daca', '#ff9e64', '#c0caf5']
+
+function MarkdownView({ md }: { md: string }) {
+  const html = useMemo(() => (md ? renderMarkdown(md) : ''), [md])
+  const onMdClick = (ev: React.MouseEvent) => {
+    const target = ev.target as HTMLElement
+    const link = target.closest<HTMLAnchorElement>('a[data-ext]')
+    if (link) {
+      ev.preventDefault()
+      const href = link.getAttribute('href')
+      if (href && /^https?:\/\//i.test(href)) api.openExternal(href)
+      return
+    }
+    const copyBtn = target.closest<HTMLButtonElement>('.copy-code-btn')
+    if (copyBtn) {
+      api.copyText(copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent ?? '')
+      copyBtn.textContent = t('已複製 ✓')
+      setTimeout(() => (copyBtn.textContent = t('複製')), 1500)
+    }
+  }
+  if (!html) return null
+  return <div className="drawer-md md-body" onClick={onMdClick} dangerouslySetInnerHTML={{ __html: html }} />
+}
 
 /** 與終端機 /context 相同的資料，用堆疊長條圖顯示各類別佔用。 */
 function ContextView({ body }: { body: Extract<DrawerBody, { type: 'context' }> }) {
@@ -336,7 +447,7 @@ function ContextView({ body }: { body: Extract<DrawerBody, { type: 'context' }> 
           <span
             key={c.name}
             className={/buffer/i.test(c.name) ? 'ctx-seg buffer' : 'ctx-seg'}
-            title={`${c.name}：${c.tokens}（${c.percent}%）`}
+            title={t('{0}：{1}（{2}%）', c.name, c.tokens, c.percent)}
             style={{ width: `${c.percent}%`, background: color(c.name, i) }}
           />
         ))}
@@ -351,7 +462,7 @@ function ContextView({ body }: { body: Extract<DrawerBody, { type: 'context' }> 
           </div>
         ))}
       </div>
-      {body.rest && <div className="drawer-md md" dangerouslySetInnerHTML={{ __html: renderMarkdown(body.rest) }} />}
+      <MarkdownView md={body.rest} />
     </>
   )
 }

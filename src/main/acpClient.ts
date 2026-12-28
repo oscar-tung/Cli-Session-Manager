@@ -13,6 +13,8 @@ import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { summarizeToolArgs } from './toolSummary'
 import { acpNativeCommands, setNativeCommands } from './nativeCommands'
+import { normalizeExtraDirs } from './sessionOps'
+import { SAFE_ID, SAFE_MODEL_ID, SAFE_TOKEN, UUID } from './validate'
 import { t } from '../shared/i18n'
 
 interface PendingRpc {
@@ -30,6 +32,7 @@ interface PendingPermission {
 interface ActiveKeyState {
   sessionId: string
   stopped?: boolean
+  onDone?: () => void
 }
 
 export class AcpClient {
@@ -45,6 +48,20 @@ export class AcpClient {
   private keySessions = new Map<string, string>()
   /** ACP sessionId -> 目前使用中的 key */
   private sessionToKey = new Map<string, string>()
+  /** key -> ACP 預設模式 */
+  private keyDefaultModes = new Map<string, string>()
+  /** key -> 上次主動設定的模式 */
+  private keyAppliedModes = new Map<string, string>()
+  /** key -> ACP 預設模型 */
+  private keyDefaultModels = new Map<string, string>()
+  /** key -> 上次主動設定的模型 */
+  private keyAppliedModels = new Map<string, string>()
+  /** key -> ACP 預設思考強度 */
+  private keyDefaultEfforts = new Map<string, string>()
+  /** key -> 上次主動設定的思考強度 */
+  private keyAppliedEfforts = new Map<string, string>()
+  /** key -> 目前 ACP session 套用的附加目錄 */
+  private keyExtraDirs = new Map<string, string[]>()
   /** 正在執行 session/prompt 的 key */
   private activeKeys = new Map<string, ActiveKeyState>()
   /** requestId -> 待回覆的權限 RPC 資訊 */
@@ -86,9 +103,11 @@ export class AcpClient {
 
     this.proc = child
     this.buffer = ''
+    child.stdin?.on('error', () => {})
 
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      this.buffer += chunk.toString()
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      this.buffer += chunk
       let idx: number
       while ((idx = this.buffer.indexOf('\n')) !== -1) {
         const line = this.buffer.slice(0, idx).trim()
@@ -103,21 +122,30 @@ export class AcpClient {
     })
 
     child.on('error', (err) => {
-      this.handleProcessExit(err)
+      this.handleProcessExit(child, err)
     })
 
     child.on('close', (code) => {
-      this.handleProcessExit(new Error(`${this.provider} acp ended (code ${code ?? 1})`))
+      this.handleProcessExit(child, new Error(`${this.provider} acp ended (code ${code ?? 1})`))
     })
 
-    const init = await this.request('initialize', {
-      protocolVersion: 1,
-      clientInfo: { name: pkg.name || 'cli-session-manager', version: pkg.version || '0.3.0' }
-    })
-    this.imageSupported = Boolean(init?.agentCapabilities?.promptCapabilities?.image)
+    try {
+      const init = await this.request('initialize', {
+        protocolVersion: 1,
+        clientInfo: { name: pkg.name || 'cli-session-manager', version: pkg.version || '0.3.0' }
+      })
+      this.imageSupported = Boolean(init?.agentCapabilities?.promptCapabilities?.image)
+    } catch (err) {
+      if (this.proc === child) {
+        this.proc = null
+        void killTree(child)
+      }
+      throw err
+    }
   }
 
-  private handleProcessExit(err: Error): void {
+  private handleProcessExit(child: ChildProcess, err: Error): void {
+    if (this.proc !== child) return
     this.proc = null
     this.initPromise = null
 
@@ -138,11 +166,18 @@ export class AcpClient {
     this.activeKeys.clear()
     this.keySessions.clear()
     this.sessionToKey.clear()
+    this.keyDefaultModes.clear()
+    this.keyAppliedModes.clear()
+    this.keyDefaultModels.clear()
+    this.keyAppliedModels.clear()
+    this.keyDefaultEfforts.clear()
+    this.keyAppliedEfforts.clear()
+    this.keyExtraDirs.clear()
   }
 
   private sendRaw(payload: unknown): void {
     if (!this.proc?.stdin || this.proc.stdin.destroyed) {
-      throw new Error('agy acp stdin is not writable')
+      throw new Error(`${this.provider} acp stdin is not writable`)
     }
     this.proc.stdin.write(JSON.stringify(payload) + '\n')
   }
@@ -223,9 +258,9 @@ export class AcpClient {
 
     const requestId = `${this.provider}-acp-${rpcId}`
     const tc = params?.toolCall || {}
-    const toolName = String(tc.title || tc.kind || 'tool')
+    const rawToolName = String(tc.title || tc.kind || 'tool')
     const rawDetail =
-      summarizeToolArgs(toolName, tc.rawInput) ||
+      summarizeToolArgs(tc.rawInput) ||
       (typeof tc.rawInput === 'string'
         ? tc.rawInput
         : tc.rawInput
@@ -233,32 +268,39 @@ export class AcpClient {
           : undefined)
 
     const options: PermissionOption[] = Array.isArray(params?.options)
-      ? params.options.map((opt: any) => ({
-          optionId: String(opt.optionId || ''),
-          name: String(opt.name || opt.optionId || ''),
-          kind: normalizeOptionKind(opt.kind)
-        }))
+      ? params.options.map((opt: any) => {
+          const kind = normalizeOptionKind(opt.kind)
+          return {
+            optionId: String(opt.optionId || ''),
+            name: translateAcpOptionName(kind),
+            kind
+          }
+        })
       : [
           { optionId: 'allow', name: t('允許一次'), kind: 'allow_once' },
           { optionId: 'deny', name: t('拒絕'), kind: 'reject_once' }
         ]
 
     const isEditTool =
-      tc.kind === 'edit' || /\b(edit|write|replace|patch|create|modify)\b/i.test(`${tc.kind ?? ''} ${toolName}`)
+      tc.kind === 'edit' || /\b(edit|write|replace|patch|create|modify)\b/i.test(`${tc.kind ?? ''} ${rawToolName}`)
     if (this.provider === 'agy' && isEditTool && !options.some((o) => o.kind === 'allow_always')) {
       const allowIdx = options.findIndex((o) => o.kind === 'allow_once')
       options.splice(allowIdx >= 0 ? allowIdx + 1 : 1, 0, {
         optionId: '__accept_edits__',
-        name: t('允許並自動接受本對話編輯'),
+        name: t('本對話自動允許編輯'),
         kind: 'allow_always'
       })
     }
+
+    const toolName = translateAcpToolName(tc.kind, rawToolName, isEditTool)
+    const rawTitle = typeof tc.title === 'string' ? tc.title.trim() : ''
+    const title = !rawTitle || rawTitle.toLowerCase() === String(tc.kind ?? '').toLowerCase() ? toolName : rawTitle
 
     this.pendingPerms.set(requestId, { key, sessionId, rpcId, options })
     const request: PermissionRequestPayload = {
       requestId,
       toolName,
-      title: String(tc.title || toolName),
+      title,
       detail: rawDetail,
       options
     }
@@ -293,7 +335,7 @@ export class AcpClient {
     if (kind === 'tool_call') {
       const id = String(upd.toolCallId || upd.id || '')
       const name = String(upd.title || upd.kind || 'tool')
-      const summary = summarizeToolArgs(name, upd.rawInput)
+      const summary = summarizeToolArgs(upd.rawInput)
       this.emit({ type: 'tool_start', key, id, name, summary })
       return
     }
@@ -320,27 +362,46 @@ export class AcpClient {
     }
 
     const cwd = o.cwd && existsSync(o.cwd) ? o.cwd : homedir()
-    let sessionId = this.keySessions.get(key) || (o.resumeId ? o.resumeId : undefined)
-    let acpDefaultMode: string | undefined
+    const extraDirs = normalizeExtraDirs(o.extraDirs)
+    const safeResume = o.resumeId && SAFE_ID.test(o.resumeId) ? o.resumeId : undefined
+    const safeMode = o.mode && SAFE_TOKEN.test(o.mode) ? o.mode : undefined
+    const safeModel = o.model && SAFE_MODEL_ID.test(o.model) ? o.model : undefined
+    const safeEffort = o.effort && SAFE_TOKEN.test(o.effort) ? o.effort : undefined
+
+    // 若對話附加目錄有異動，重新 resume session 以套用新的 additionalDirectories
+    const existingSid = this.keySessions.get(key)
+    const prevDirs = this.keyExtraDirs.get(key) ?? []
+    if (existingSid && !sameStringArray(prevDirs, extraDirs)) {
+      this.forget(key)
+    }
+
+    let sessionId = this.keySessions.get(key) || safeResume || existingSid
+    let sessionRes: any
+
+    const requestWithDirs = async (method: string, base: Record<string, unknown>) => {
+      if (extraDirs.length === 0) return this.request(method, base)
+      try {
+        return await this.request(method, { ...base, additionalDirectories: extraDirs })
+      } catch {
+        return this.request(method, base)
+      }
+    }
 
     if (!sessionId) {
-      const res = await this.request('session/new', { cwd, mcpServers: [] })
-      sessionId = String(res?.sessionId || '')
-      if (typeof res?.modes?.currentModeId === 'string') acpDefaultMode = res.modes.currentModeId
-    } else if (!this.keySessions.has(key) && o.resumeId) {
+      sessionRes = await requestWithDirs('session/new', { cwd, mcpServers: [] })
+      sessionId = String(sessionRes?.sessionId || '')
+    } else if (!this.keySessions.has(key)) {
+      const targetSid = safeResume || existingSid!
       try {
-        const res = await this.request('session/resume', { sessionId: o.resumeId, cwd, mcpServers: [] })
-        sessionId = o.resumeId
-        if (typeof res?.modes?.currentModeId === 'string') acpDefaultMode = res.modes.currentModeId
+        sessionRes = await requestWithDirs('session/resume', { sessionId: targetSid, cwd, mcpServers: [] })
+        sessionId = targetSid
       } catch {
         try {
-          const res = await this.request('session/load', { sessionId: o.resumeId, cwd, mcpServers: [] })
-          sessionId = o.resumeId
-          if (typeof res?.modes?.currentModeId === 'string') acpDefaultMode = res.modes.currentModeId
+          sessionRes = await requestWithDirs('session/load', { sessionId: targetSid, cwd, mcpServers: [] })
+          sessionId = targetSid
         } catch {
-          const res = await this.request('session/new', { cwd, mcpServers: [] })
-          sessionId = String(res?.sessionId || '')
-          if (typeof res?.modes?.currentModeId === 'string') acpDefaultMode = res.modes.currentModeId
+          sessionRes = await requestWithDirs('session/new', { cwd, mcpServers: [] })
+          sessionId = String(sessionRes?.sessionId || '')
         }
       }
     }
@@ -353,44 +414,55 @@ export class AcpClient {
 
     this.keySessions.set(key, sessionId)
     this.sessionToKey.set(sessionId, key)
+    this.keyExtraDirs.set(key, extraDirs)
+    if (sessionRes) {
+      const defMode = extractAcpConfigValue(sessionRes, 'mode') ?? (typeof sessionRes?.modes?.currentModeId === 'string' ? sessionRes.modes.currentModeId : undefined)
+      const defModel = extractAcpConfigValue(sessionRes, 'model') ?? (typeof sessionRes?.models?.currentModelId === 'string' ? sessionRes.models.currentModelId : undefined)
+      const defEffort = extractAcpConfigValue(sessionRes, 'thought_level')
+      if (defMode) this.keyDefaultModes.set(key, defMode)
+      if (defModel) this.keyDefaultModels.set(key, defModel)
+      if (defEffort) this.keyDefaultEfforts.set(key, defEffort)
+    }
     const state: ActiveKeyState = { sessionId }
     this.activeKeys.set(key, state)
 
-    this.emit({ type: 'session', key, sessionId, model: o.model, mode: o.mode || acpDefaultMode })
+    const fallbackDefaultMode = this.keyDefaultModes.get(key)
+    const targetMode = safeMode ?? (this.keyAppliedModes.has(key) ? fallbackDefaultMode : undefined)
+    let switchedMode = false
+    if (targetMode && targetMode !== this.keyAppliedModes.get(key)) {
+      switchedMode = await this.setSessionMode(sessionId, targetMode)
+      if (switchedMode) {
+        if (safeMode) this.keyAppliedModes.set(key, safeMode)
+        else this.keyAppliedModes.delete(key)
+      }
+    }
+    const appliedMode =
+      (targetMode && switchedMode ? targetMode : this.keyAppliedModes.get(key)) ?? fallbackDefaultMode
 
-    if (o.mode) {
-      try {
-        await this.request('session/set_mode', { sessionId, modeId: o.mode })
-      } catch {
-        try {
-          await this.request('session/set_config_option', { sessionId, configId: 'mode', value: o.mode })
-        } catch {
-          // 忽略不支援 mode 的錯誤
-        }
+    const fallbackDefaultModel = this.keyDefaultModels.get(key)
+    const targetModel = safeModel ?? (this.keyAppliedModels.has(key) ? fallbackDefaultModel : undefined)
+    let switchedModel = false
+    if (targetModel && targetModel !== this.keyAppliedModels.get(key)) {
+      switchedModel = await this.setSessionModel(sessionId, targetModel)
+      if (switchedModel) {
+        if (safeModel) this.keyAppliedModels.set(key, safeModel)
+        else this.keyAppliedModels.delete(key)
       }
     }
-    if (o.model) {
-      try {
-        await this.request('session/set_model', { sessionId, modelId: o.model })
-      } catch {
-        try {
-          await this.request('session/set_config_option', { sessionId, configId: 'model', value: o.model })
-        } catch {
-          // 忽略不支援 model 的錯誤
-        }
+    const appliedModel =
+      (targetModel && switchedModel ? targetModel : this.keyAppliedModels.get(key)) ?? fallbackDefaultModel
+
+    const fallbackDefaultEffort = this.keyDefaultEfforts.get(key)
+    const targetEffort = safeEffort ?? (this.keyAppliedEfforts.has(key) ? fallbackDefaultEffort : undefined)
+    if (targetEffort && targetEffort !== this.keyAppliedEfforts.get(key)) {
+      const switchedEffort = await this.setSessionEffort(sessionId, targetEffort)
+      if (switchedEffort) {
+        if (safeEffort) this.keyAppliedEfforts.set(key, safeEffort)
+        else this.keyAppliedEfforts.delete(key)
       }
     }
-    if (o.effort) {
-      try {
-        await this.request('session/set_config_option', {
-          sessionId,
-          configId: 'thought_level',
-          value: o.effort
-        })
-      } catch {
-        // 忽略不支援的設定選項
-      }
-    }
+
+    this.emit({ type: 'session', key, sessionId, model: appliedModel, mode: appliedMode })
 
     try {
       await this.request('session/prompt', {
@@ -400,17 +472,23 @@ export class AcpClient {
           ...(o.prompt ? [{ type: 'text', text: o.prompt }] : [])
         ]
       })
-      this.clearKeyPendingPerms(key)
-      this.activeKeys.delete(key)
-      this.emit({ type: 'done', key, exitCode: 0 })
-    } catch (err) {
-      this.clearKeyPendingPerms(key)
-      this.activeKeys.delete(key)
-      const msg = err instanceof Error ? err.message : String(err)
-      if (!state.stopped) {
-        this.emit({ type: 'error', key, message: msg })
+      if (this.activeKeys.get(key) === state) {
+        this.clearKeyPendingPerms(key)
+        this.activeKeys.delete(key)
+        this.emit({ type: 'done', key, exitCode: 0 })
       }
-      this.emit({ type: 'done', key, exitCode: state.stopped ? 0 : 1 })
+    } catch (err) {
+      if (this.activeKeys.get(key) === state) {
+        this.clearKeyPendingPerms(key)
+        this.activeKeys.delete(key)
+        const msg = err instanceof Error ? err.message : String(err)
+        if (!state.stopped) {
+          this.emit({ type: 'error', key, message: msg })
+        }
+        this.emit({ type: 'done', key, exitCode: state.stopped ? 0 : 1 })
+      }
+    } finally {
+      state.onDone?.()
     }
   }
 
@@ -421,13 +499,8 @@ export class AcpClient {
 
     if (optionId === '__accept_edits__') {
       const realOpt = entry.options.find((o) => o.kind === 'allow_once')?.optionId || 'allow'
-      void this.request('session/set_mode', { sessionId: entry.sessionId, modeId: 'accept-edits' }).catch(() =>
-        this.request('session/set_config_option', {
-          sessionId: entry.sessionId,
-          configId: 'mode',
-          value: 'accept-edits'
-        }).catch(() => {})
-      )
+      void this.setSessionMode(entry.sessionId, 'accept-edits')
+      this.keyAppliedModes.set(key, 'accept-edits')
       this.respond(entry.rpcId, { outcome: { outcome: 'selected', optionId: realOpt } })
       this.emit({ type: 'mode_changed', key, mode: 'accept-edits' })
       this.emit({ type: 'permission_resolved', key, requestId })
@@ -439,13 +512,101 @@ export class AcpClient {
     return true
   }
 
+  private async setSessionMode(sessionId: string, modeId: string): Promise<boolean> {
+    try {
+      await this.request('session/set_mode', { sessionId, modeId })
+      return true
+    } catch {
+      try {
+        await this.request('session/set_config_option', { sessionId, configId: 'mode', value: modeId })
+        return true
+      } catch {
+        return false
+      }
+    }
+  }
+
+  private async setSessionModel(sessionId: string, modelId: string): Promise<boolean> {
+    try {
+      await this.request('session/set_model', { sessionId, modelId })
+      return true
+    } catch {
+      try {
+        await this.request('session/set_config_option', { sessionId, configId: 'model', value: modelId })
+        return true
+      } catch {
+        return false
+      }
+    }
+  }
+
+  private async setSessionEffort(sessionId: string, effort: string): Promise<boolean> {
+    try {
+      await this.request('session/set_config_option', {
+        sessionId,
+        configId: 'thought_level',
+        value: effort
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
   async stop(key: string): Promise<void> {
     const state = this.activeKeys.get(key)
-    if (state) {
-      state.stopped = true
-      this.notify('session/cancel', { sessionId: state.sessionId })
-    }
     this.clearKeyPendingPerms(key, true)
+    if (!state) return
+    state.stopped = true
+    this.notify('session/cancel', { sessionId: state.sessionId })
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1500)
+      const prev = state.onDone
+      state.onDone = () => {
+        clearTimeout(timer)
+        prev?.()
+        resolve()
+      }
+    })
+  }
+
+  forget(key: string): void {
+    const sid = this.keySessions.get(key)
+    this.keySessions.delete(key)
+    if (sid && this.sessionToKey.get(sid) === key) this.sessionToKey.delete(sid)
+    this.keyDefaultModes.delete(key)
+    this.keyAppliedModes.delete(key)
+    this.keyDefaultModels.delete(key)
+    this.keyAppliedModels.delete(key)
+    this.keyDefaultEfforts.delete(key)
+    this.keyAppliedEfforts.delete(key)
+    this.keyExtraDirs.delete(key)
+  }
+
+  /** 使用 ACP `session/fork` 從既有對話建立分支。 */
+  async forkSession(
+    sessionId: string,
+    cwd?: string,
+    extraDirs?: string[]
+  ): Promise<{ sessionId: string }> {
+    if (!UUID.test(sessionId) && !SAFE_ID.test(sessionId)) {
+      throw new Error(t('無效的對話 ID'))
+    }
+    await this.ensureReady()
+    const resolvedCwd = cwd && existsSync(cwd) ? cwd : homedir()
+    const validDirs = normalizeExtraDirs(extraDirs)
+    const params: Record<string, unknown> = {
+      sessionId,
+      cwd: resolvedCwd,
+      mcpServers: [],
+      ...(validDirs.length ? { additionalDirectories: validDirs } : {})
+    }
+    const res = await this.request('session/fork', params)
+    const forkedId = String(res?.sessionId || '')
+    if (!forkedId) {
+      throw new Error(t('建立分支失敗：CLI 未回傳新對話 ID'))
+    }
+    return { sessionId: forkedId }
   }
 
   private clearKeyPendingPerms(key: string, sendCancel = false): void {
@@ -460,12 +621,21 @@ export class AcpClient {
   }
 
   shutdown(): void {
-    if (this.proc) {
-      void killTree(this.proc)
-      this.proc = null
-      this.initPromise = null
-    }
+    if (!this.proc) return
+    const child = this.proc
+    this.handleProcessExit(child, new Error(`${this.provider} acp closed`))
+    void killTree(child)
   }
+}
+
+function sameStringArray(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+function extractAcpConfigValue(res: any, configId: string): string | undefined {
+  if (!Array.isArray(res?.configOptions)) return undefined
+  const hit = res.configOptions.find((opt: any) => opt?.id === configId && typeof opt?.currentValue === 'string')
+  return hit ? hit.currentValue : undefined
 }
 
 function normalizeOptionKind(kind: unknown): PermissionOption['kind'] {
@@ -478,6 +648,29 @@ function normalizeOptionKind(kind: unknown): PermissionOption['kind'] {
     return kind
   }
   return 'allow_once'
+}
+
+function translateAcpOptionName(kind: PermissionOption['kind']): string {
+  switch (kind) {
+    case 'allow_once':
+      return t('允許一次')
+    case 'allow_always':
+      return t('總是允許')
+    case 'reject_once':
+      return t('拒絕')
+    case 'reject_always':
+      return t('總是拒絕')
+  }
+}
+
+function translateAcpToolName(kind: unknown, fallback: string, isEditTool: boolean): string {
+  const k = typeof kind === 'string' ? kind.toLowerCase() : ''
+  if (k === 'edit' || isEditTool) return t('修改檔案')
+  if (k === 'execute' || k === 'bash' || k === 'shell') return t('執行指令')
+  if (k === 'read') return t('讀取檔案')
+  if (k === 'search') return t('搜尋')
+  if (k === 'fetch') return t('網路存取')
+  return fallback
 }
 
 function extractContentText(content: any): string {

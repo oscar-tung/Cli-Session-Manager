@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ALL_PROVIDERS, providerName } from '../../../shared/providers'
 import { setNewSessionProvider, startNewSession } from '../actions/chat'
 import { batchDeleteSessions, cleanPresets, closeModal, enterSelectMode, renameSession, settleConfirm } from '../actions/sessions'
-import { hasRunningChats, runUpdate } from '../actions/update'
+import { runUpdate } from '../actions/update'
 import { api } from '../lib/api'
 import { fmtSize } from '../lib/util'
 import { getState, isInstalled, useStore, viewSessions } from '../store'
@@ -82,7 +82,7 @@ function NewSessionModal() {
             disabled={!isInstalled(getState(), provider)}
             onClick={async () => {
               closeModal()
-              startNewSession(await api.ensureScratchDir(), false)
+              startNewSession(await api.ensureScratchDir())
             }}
           >
             <span>{t('不指定資料夾，直接開始')}</span>
@@ -94,9 +94,8 @@ function NewSessionModal() {
             disabled={!isInstalled(getState(), provider)}
             onClick={async () => {
               closeModal()
-              const p = getState().provider
-              const cwd = await api.pickFolder(localStorage.getItem(`lastCwd:${p}`) || api.homeDir)
-              if (cwd) startNewSession(cwd, true)
+              const cwd = await api.pickFolder(api.homeDir)
+              if (cwd) startNewSession(cwd)
             }}
           >
             <span>{t('📁 選擇專案資料夾…')}</span>
@@ -171,56 +170,63 @@ function RenameModal() {
 
 function CleanModal() {
   const open = useStore((s) => s.modal?.type === 'clean')
-  useStore((s) => s.sessions) // 清單變動時重新計算
-  useStore((s) => s.view)
-  const presets = open ? cleanPresets(viewSessions(getState())) : []
   return (
     <Backdrop id="clean-modal" open={open} onClose={closeModal}>
-      <div className="modal">
-        <h3>{t('清理與批次刪除')}</h3>
-        <p className="modal-hint">{t('快速清理會自動保留「已釘選」的 session。')}</p>
-        <div id="clean-options" className="clean-options">
-          {presets.map((p) => {
-            const bytes = p.items.reduce((acc, s) => acc + (s.sizeBytes ?? 0), 0)
-            return (
-              <button
-                key={p.label}
-                className="clean-opt"
-                disabled={p.items.length === 0}
-                onClick={() => {
-                  closeModal()
-                  void batchDeleteSessions(p.items, p.label)
-                }}
-              >
-                <span>{p.label}</span>
-                <span className="badge">
-                  {p.items.length}{t(' 個')}{bytes > 0 ? ` · ${fmtSize(bytes)}` : ''}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-        <div className="modal-actions">
-          <button id="clean-select-mode" className="btn" onClick={enterSelectMode}>
-            {t('進入手動多選模式')}
-          </button>
-          <span className="spacer"></span>
-          <button id="clean-close" className="btn" onClick={closeModal}>
-            {t('關閉')}
-          </button>
-        </div>
-      </div>
+      {open && <CleanModalContent />}
     </Backdrop>
   )
 }
 
-const UPDATE_LABEL = { scoop: 'Scoop', brew: 'Homebrew', script: t('安裝腳本'), manual: '' } as const
+function CleanModalContent() {
+  useStore((s) => s.sessions) // 清單變動時重新計算
+  useStore((s) => s.view)
+  const presets = cleanPresets(viewSessions(getState()))
+  return (
+    <div className="modal">
+      <h3>{t('清理與批次刪除')}</h3>
+      <p className="modal-hint">{t('快速清理會自動保留「已釘選」的 session。')}</p>
+      <div id="clean-options" className="clean-options">
+        {presets.map((p) => {
+          const bytes = p.items.reduce((acc, s) => acc + (s.sizeBytes ?? 0), 0)
+          return (
+            <button
+              key={p.label}
+              className="clean-opt"
+              disabled={p.items.length === 0}
+              onClick={() => {
+                closeModal()
+                void batchDeleteSessions(p.items, p.label)
+              }}
+            >
+              <span>{p.label}</span>
+              <span className="badge">
+                {p.items.length}{t(' 個')}{bytes > 0 ? ` · ${fmtSize(bytes)}` : ''}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      <div className="modal-actions">
+        <button id="clean-select-mode" className="btn" onClick={enterSelectMode}>
+          {t('進入手動多選模式')}
+        </button>
+        <span className="spacer"></span>
+        <button id="clean-close" className="btn" onClick={closeModal}>
+          {t('關閉')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+const UPDATE_LABEL = { scoop: 'Scoop', brew: 'Homebrew', script: '安裝腳本', manual: '' } as const
 
 function UpdateModal() {
   const open = useStore((s) => s.modal?.type === 'update')
   const info = useStore((s) => s.update)
+  const hasRunning = useStore((s) => Object.values(s.chats).some((c) => c.running))
   const show = open && Boolean(info)
-  const running = show && hasRunningChats()
+  const running = show && hasRunning
 
   return (
     <Backdrop id="update-modal" open={show} onClose={closeModal}>
@@ -233,7 +239,7 @@ function UpdateModal() {
           <p className="modal-hint">{t('目前版本 v')}{info.current}</p>
           <div className="update-how">
             {info.command
-              ? t('會透過 {0} 更新，App 會暫時關閉，完成後自動重新開啟。', UPDATE_LABEL[info.method])
+              ? t('會透過 {0} 更新，App 會暫時關閉，完成後自動重新開啟。', t(UPDATE_LABEL[info.method]))
               : t('會開啟下載頁面，下載新版本安裝即可。')}
             {running && <div className="update-warn">{t('目前有進行中的 AI 回覆，更新會中斷它們。')}</div>}
           </div>

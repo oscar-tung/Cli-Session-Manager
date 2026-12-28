@@ -1,4 +1,4 @@
-import { execFile, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 
 /**
  * 終止子程序，連同它啟動的所有程序一起結束。
@@ -25,7 +25,70 @@ export function killTree(child: ChildProcess): Promise<void> {
   })
 }
 
-/** 超過時間就以 timeout 錯誤結束。 */
+/** 超過時間就以 timeout 錯誤結束，並清除計時器避免洩漏。 */
 export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timeout')), ms)
+    })
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
+
+/**
+ * 不經 shell 執行外部指令，並在逾時時以 `killTree` 終止整個程序樹。
+ */
+export function execFileWithKillTree(
+  file: string,
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; maxBuffer?: number } = {}
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const timeoutMs = opts.timeoutMs ?? 30000
+  const maxBuffer = opts.maxBuffer ?? 16 * 1024 * 1024
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let timedOut = false
+    let stdout = ''
+    let stderr = ''
+    const child = spawn(file, args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+
+    const done = (err?: Error, code = 0) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (err) reject(err)
+      else resolve({ code, stdout, stderr })
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      void killTree(child)
+      done(new Error('timeout'))
+    }, timeoutMs)
+
+    const append = (cur: string, chunk: string) =>
+      cur.length >= maxBuffer ? cur : cur + chunk.slice(0, maxBuffer - cur.length)
+
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (d: string) => {
+      stdout = append(stdout, d)
+    })
+    child.stderr?.on('data', (d: string) => {
+      stderr = append(stderr, d)
+    })
+    child.on('error', (err) => done(err))
+    child.on('close', (code) => {
+      if (timedOut) return
+      done(undefined, code ?? 0)
+    })
+  })
 }

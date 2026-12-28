@@ -8,11 +8,16 @@ import {
   deleteSession,
   detectClis,
   exitSelectMode,
-  openRenameModal,
+  onSessionContextMenu,
+  openCleanModal,
   refresh,
   selectView,
+  setGroupMode,
+  setProviderMenuOpen,
+  setSearchFilter,
   toggleGroup,
-  togglePin,
+  toggleNotifyEnabled,
+  toggleSelectAll,
   toggleSelected
 } from '../actions/sessions'
 import { switchLanguage } from '../actions/lang'
@@ -27,7 +32,6 @@ import {
   projectLabel,
   projectRoot,
   relTime,
-  resumeCommand,
   shortPath
 } from '../lib/util'
 import {
@@ -35,7 +39,6 @@ import {
   PINNED_GROUP,
   getState,
   isInstalled,
-  mutate,
   setStatus,
   useStore,
   viewSessions,
@@ -82,16 +85,11 @@ function ProviderSwitcher() {
   useEffect(() => {
     if (!open) return
     const onClick = (ev: MouseEvent) => {
-      if (!rootRef.current?.contains(ev.target as Node)) setOpen(false)
+      if (!rootRef.current?.contains(ev.target as Node)) setProviderMenuOpen(false)
     }
     document.addEventListener('click', onClick)
     return () => document.removeEventListener('click', onClick)
   }, [open])
-
-  const setOpen = (v: boolean) =>
-    mutate((s) => {
-      s.providerMenuOpen = v
-    })
 
   return (
     <div className="provider-switcher" id="provider-switcher" ref={rootRef}>
@@ -106,7 +104,7 @@ function ProviderSwitcher() {
         }
         onClick={(ev) => {
           ev.stopPropagation()
-          setOpen(!open)
+          setProviderMenuOpen(!open)
         }}
       >
         <span className="ps-dot" id="ps-dot" data-provider={view}></span>
@@ -164,11 +162,7 @@ function Toolbar() {
         id="btn-clean"
         className="btn icon"
         title={t('批次刪除 / 快速清理')}
-        onClick={() =>
-          mutate((s) => {
-            s.modal = { type: 'clean' }
-          })
-        }
+        onClick={openCleanModal}
       >
         🧹
       </button>
@@ -176,14 +170,7 @@ function Toolbar() {
         id="btn-notify"
         className={`btn icon${notifyEnabled ? '' : ' muted'}`}
         title={notifyEnabled ? t('桌面通知：開啟（點一下靜音）') : t('桌面通知：已靜音（點一下開啟）')}
-        onClick={() => {
-          const next = !notifyEnabled
-          localStorage.setItem('notifyEnabled', next ? '1' : '0')
-          mutate((s) => {
-            s.notifyEnabled = next
-          })
-          setStatus(next ? t('已開啟桌面通知') : t('已靜音桌面通知'))
-        }}
+        onClick={toggleNotifyEnabled}
       >
         🔔
       </button>
@@ -220,11 +207,7 @@ function SearchRow() {
         type="search"
         placeholder={t('搜尋標題、目錄或 ID…')}
         value={filter}
-        onChange={(ev) =>
-          mutate((s) => {
-            s.filter = ev.target.value
-          })
-        }
+        onChange={(ev) => setSearchFilter(ev.target.value)}
       />
       <div className="view-switch" id="view-switch" title={t('切換分組方式')}>
         {(['time', 'project'] as const).map((mode) => (
@@ -232,12 +215,7 @@ function SearchRow() {
             key={mode}
             data-mode={mode}
             className={`vs-btn${groupMode === mode ? ' active' : ''}`}
-            onClick={() => {
-              localStorage.setItem('groupMode', mode)
-              mutate((s) => {
-                s.groupMode = mode
-              })
-            }}
+            onClick={() => setGroupMode(mode)}
           >
             {mode === 'project' ? t('專案') : t('時間')}
           </button>
@@ -256,13 +234,7 @@ function BatchBar() {
       <button
         id="btn-select-all"
         className="btn sm"
-        onClick={() => {
-          const vis = visibleSessions(getState())
-          mutate((s) => {
-            const all = vis.length > 0 && vis.every((x) => s.selectedIds.includes(x.id))
-            s.selectedIds = all ? [] : vis.map((x) => x.id)
-          })
-        }}
+        onClick={toggleSelectAll}
       >
         {t('全選')}
       </button>
@@ -384,8 +356,20 @@ function SessionList() {
   const flags = useStore(
     useShallow((s) => Object.fromEntries(Object.values(s.chats).map((c) => [c.key, chatFlags(c)])))
   )
-  const pending = useStore(
-    useShallow((s) => Object.values(s.chats).filter((c) => (s.view === 'all' || c.provider === s.view) && !c.sessionId))
+  const pendingRows = useStore(
+    useShallow((s) =>
+      Object.values(s.chats)
+        .filter((c) => (s.view === 'all' || c.provider === s.view) && !c.sessionId)
+        .map((c) => `${c.key}\0${c.provider}\0${c.title}\0${c.cwd ?? ''}`)
+    )
+  )
+  const pending = useMemo(
+    () =>
+      pendingRows.map((row) => {
+        const [key, provider, title, cwd] = row.split('\0')
+        return { key, provider: provider as ProviderId, title, cwd }
+      }),
+    [pendingRows]
   )
 
   const visible = useMemo(() => visibleSessions(getState()), [sessions, view, filter])
@@ -510,23 +494,6 @@ function NotInstalledCard({ provider, hint }: { provider: ProviderId; hint: stri
       </div>
     </div>
   )
-}
-
-async function onSessionContextMenu(s: SessionInfo): Promise<void> {
-  const action = await api.sessionMenu({ pinned: Boolean(s.pinned) })
-  if (action === 'open') openSession(s)
-  else if (action === 'open-terminal') {
-    if (!isInstalled(getState(), s.provider)) setStatus(t('尚未安裝 {0}', providerName(s.provider)), true)
-    else await api.openInTerminal(s.provider, s.id, s.cwd)
-  } else if (action === 'pin') await togglePin(s)
-  else if (action === 'rename') openRenameModal(s)
-  else if (action === 'copy-command') {
-    api.copyText(resumeCommand(s))
-    setStatus(t('已複製 resume 指令'))
-  } else if (action === 'reveal') {
-    if (s.cwd) api.revealFolder(s.cwd)
-    else setStatus(t('不知道這個 session 的工作目錄'), true)
-  } else if (action === 'delete') await deleteSession(s)
 }
 
 const SessionItem = memo(function SessionItem(props: {

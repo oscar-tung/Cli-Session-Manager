@@ -1,12 +1,11 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { PROVIDERS } from '../shared/providers'
 import type { ProviderId } from '../shared/types'
 import { getShellEnv } from './shellEnv'
-
-const SAFE_ID = /^[0-9A-Za-z_-]+$/
-const SAFE_ARG = /^[0-9A-Za-z._:@/-]+$/
+import { SAFE_ARG, SAFE_ID } from './validate'
 
 /**
  * 在系統終端機執行一行指令（macOS / Linux 為 shell 指令，Windows 為 cmd 指令）。
@@ -21,10 +20,17 @@ export async function launchInSystemTerminal(
 
   if (process.platform === 'win32') {
     const env = await getShellEnv()
-    const pathDirs = (env.PATH || process.env.PATH || '').split(';')
-    const hasWt = pathDirs.some((d) => existsSync(`${d.trim()}\\wt.exe`))
+    const pathDirs = (env.PATH || process.env.PATH || '')
+      .split(';')
+      .map((d) => d.trim().replace(/^"|"$/g, ''))
+      .filter(Boolean)
+    const hasWt = pathDirs.some((d) => existsSync(join(d, 'wt.exe')))
     if (hasWt) {
-      spawn('wt.exe', ['-d', dir, 'cmd.exe', '/k', cmdLine], { detached: true, stdio: 'ignore' }).unref()
+      spawn('wt.exe', ['-d', dir, 'cmd.exe', '/k', cmdLine], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      }).unref()
     } else {
       spawn('cmd.exe', ['/c', 'start', '""', '/d', dir, 'cmd.exe', '/k', cmdLine], {
         detached: true,
@@ -41,8 +47,8 @@ export async function launchInSystemTerminal(
 
   if (process.platform === 'darwin') {
     // Terminal.app 會在指令執行後保持 shell 開啟。腳本會嵌入 AppleScript 的字串常值中，
-    // 因此要跳脫反斜線與雙引號。
-    const asString = macScript.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    // 因此要跳脫反斜線與雙引號，並移除換行避免跳脫字串。
+    const asString = macScript.replace(/[\r\n]/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
     const osa = `tell application "Terminal"
   activate
   do script "${asString}"
@@ -78,9 +84,9 @@ end tell`
         ? ['ptyxis', 'gnome-terminal']
         : []
   const order = [...preferred, ...Object.keys(terms).filter((t) => !preferred.includes(t))]
-  const pathDirs = (env.PATH || '/usr/bin:/bin').split(':')
+  const pathDirs = (env.PATH || '/usr/bin:/bin').split(':').filter(Boolean)
   for (const bin of order) {
-    if (pathDirs.some((d) => existsSync(`${d}/${bin}`))) {
+    if (pathDirs.some((d) => existsSync(join(d, bin)))) {
       spawn(bin, terms[bin], { cwd: dir, env: env as NodeJS.ProcessEnv, detached: true, stdio: 'ignore' }).unref()
       return
     }

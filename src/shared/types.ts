@@ -28,6 +28,7 @@ export interface OrchestratorSelection {
 
 export interface OrchestratorConfig {
   baseModelId: string
+  variantModelIds?: string[]
   planners: ModelOption[]
   executors: ModelOption[]
   defaults: OrchestratorSelection
@@ -56,15 +57,16 @@ export interface SessionInfo {
   originalTitle?: string
   pinned?: boolean
   cwd?: string
+  extraDirs?: string[]
   updatedAt: number
   sizeBytes?: number
-  status?: string
 }
 
 export interface SessionMeta {
   title?: string
   pinned?: boolean
   cwd?: string
+  extraDirs?: string[]
 }
 
 export interface ToolCallItem {
@@ -78,12 +80,95 @@ export type PickerKind =
   | 'model'
   | 'mode'
   | 'effort'
+  | 'session'
+  | 'message'
+  | 'extra-dir'
+  | 'output-style'
+  | 'toggle'
+  | 'permission'
+  | 'memory'
+  | 'experimental'
+  | 'review'
+  | 'app'
+  | 'agent'
+  | 'feedback'
   | 'mcp-server'
   | 'mcp-action'
   | 'plugin'
   | 'plugin-action'
   | 'skill'
   | 'help'
+
+export interface PermissionRuleEntry {
+  scope: 'user' | 'project' | 'local'
+  bucket: 'allow' | 'ask' | 'deny'
+  rule: string
+  filePath: string
+}
+
+export interface HookGroupEntry {
+  event: string
+  items: Array<{
+    name: string
+    matcher?: string
+    command: string
+    source: string
+    filePath?: string
+    enabled?: boolean
+  }>
+}
+
+export interface MemoryFileEntry {
+  label: string
+  scope: string
+  path: string
+  exists: boolean
+  isDir?: boolean
+}
+
+export type CodexReviewTarget =
+  | { type: 'uncommittedChanges' }
+  | { type: 'baseBranch'; branch: string }
+  | { type: 'commit'; sha: string; title?: string }
+  | { type: 'custom'; instructions: string }
+
+export interface ExperimentalFeatureItem {
+  name: string
+  displayName?: string
+  description?: string
+  stage: string
+  enabled: boolean
+  defaultEnabled: boolean
+}
+
+export interface CodexAppItem {
+  id: string
+  name: string
+  description?: string
+  isEnabled: boolean
+  isAccessible: boolean
+}
+
+export interface CodexImportCandidate {
+  itemType: string
+  description: string
+  cwd?: string | null
+  raw: unknown
+}
+
+export interface AgentOption {
+  id: string
+  name: string
+  description?: string
+  source?: string
+}
+
+export interface OutputStyleOption {
+  id: string
+  name: string
+  description?: string
+  source: 'builtin' | 'user' | 'project'
+}
 
 export interface PickerChoice {
   kind: PickerKind
@@ -150,13 +235,12 @@ export interface CliConfigInfo {
 
 export interface ChatMessage {
   id: string
+  /** Claude JSONL 的訊息 UUID（供 `--resume-session-at` 回溯用）。 */
+  checkpointId?: string
   role: 'user' | 'assistant' | 'system'
   text: string
   thinking?: string
   tools?: ToolCallItem[]
-  choices?: PickerChoice[]
-  pickerTitle?: string
-  pickerSub?: string
   timestamp?: number
   model?: string
   /** 使用者訊息附帶的圖片（data URL）；從紀錄載入時只記數量。 */
@@ -170,7 +254,7 @@ export interface SlashSkill {
   name: string
   argsHint?: string
   description?: string
-  source: 'command' | 'project' | 'user' | 'builtin'
+  source: 'command' | 'app' | 'terminal' | 'project' | 'user' | 'builtin'
   /** CLI 自己公布的指令：送出時直接交給 CLI 執行。 */
   native?: boolean
 }
@@ -188,11 +272,24 @@ export interface SendPromptOptions {
   images?: ImageAttachment[]
   resumeId?: string
   newSessionId?: string
+  forkFromSessionId?: string
+  resumeSessionAt?: string
+  extraDirs?: string[]
+  codexReviewTarget?: CodexReviewTarget
   cwd?: string
   model?: string
   mode?: string
   effort?: string
-  orchestrator?: { planner: string; executor: string }
+}
+
+export interface SideQuestionOptions {
+  provider: ProviderId
+  prompt: string
+  sessionId?: string
+  cwd?: string
+  model?: string
+  effort?: string
+  extraDirs?: string[]
 }
 
 export interface PermissionOption {
@@ -277,7 +374,6 @@ export interface Api {
     provider: ProviderId,
     id: string
   ): Promise<{ messages: ChatMessage[]; cwd?: string }>
-  /** 列出工作目錄下符合關鍵字的檔案（相對路徑），給 `@` 提及用。 */
   /** 工作目錄的 git 變更（Codex 的 /diff）。 */
   gitDiff(cwd: string): Promise<string>
   /** Claude /context 的輸出（Markdown），不寫入對話紀錄。 */
@@ -286,7 +382,72 @@ export interface Api {
   getCliSettings(provider: ProviderId): Promise<CliSettingItem[]>
   /** 寫入一個設定，回傳要顯示的訊息；值為空字串時移除設定（回到預設）。 */
   setCliSetting(provider: ProviderId, key: string, value: string): Promise<string>
+  /** 列出工作目錄下符合關鍵字的檔案（相對路徑），給 `@` 提及用。 */
   searchFiles(cwd: string, query: string): Promise<string[]>
+  /** 將完整對話匯出為檔案，回傳實際儲存路徑。 */
+  exportChat(content: string, filename: string, cwd?: string): Promise<{ path: string }>
+  /** 以系統預設應用程式開啟檔案或資料夾；失敗時回傳錯誤訊息。 */
+  openPath(targetPath: string, cwd?: string): Promise<string>
+  /** 讀取 Claude Code 的 output-style 清單與目前設定值。 */
+  listClaudeOutputStyles(cwd?: string): Promise<{ current?: string; styles: OutputStyleOption[] }>
+  /** 從既有對話建立分支，回傳新 session/thread ID。 */
+  forkSession(provider: ProviderId, sessionId: string, cwd?: string, extraDirs?: string[]): Promise<{ sessionId: string }>
+  /** 旁支單次提問（不寫入主對話紀錄）。 */
+  askSideQuestion(opts: SideQuestionOptions): Promise<{ text: string }>
+  /** OpenCode 復原至指定訊息之前（/undo）。 */
+  opencodeRevert(key: string, sessionId: string, messageId: string, cwd?: string): Promise<void>
+  /** OpenCode 恢復剛才復原的內容（/redo）。 */
+  opencodeUnrevert(key: string, sessionId: string, cwd?: string): Promise<void>
+  /** 驗證並解析目錄為絕對路徑。 */
+  resolveDir(targetPath: string, cwd?: string): Promise<string>
+  /** 權限規則清單、新增與移除（Claude / Antigravity）。 */
+  listPermissions(provider: 'claude' | 'agy', cwd?: string): Promise<PermissionRuleEntry[]>
+  addPermissionRule(
+    provider: 'claude' | 'agy',
+    scope: 'user' | 'project' | 'local',
+    bucket: 'allow' | 'ask' | 'deny',
+    rule: string,
+    cwd?: string
+  ): Promise<void>
+  removePermissionRule(
+    provider: 'claude' | 'agy',
+    scope: 'user' | 'project' | 'local',
+    bucket: 'allow' | 'ask' | 'deny',
+    rule: string,
+    cwd?: string
+  ): Promise<void>
+  /** 列出 Hooks（Claude / Antigravity / Codex）。 */
+  listHooks(provider: ProviderId, cwd?: string, sessionId?: string): Promise<HookGroupEntry[]>
+  /** 列出 Claude 記憶檔與自動記憶資料夾，並安全開啟或建立。 */
+  listClaudeMemories(cwd?: string): Promise<MemoryFileEntry[]>
+  openMemoryFile(filePath: string, isDir?: boolean): Promise<string>
+  /** 讀寫 Claude `/sandbox` 與 `/fast` 設定。 */
+  getClaudeToggle(key: 'sandbox' | 'fast'): Promise<boolean>
+  setClaudeToggle(key: 'sandbox' | 'fast', enabled: boolean): Promise<void>
+  /** 執行 Claude `/import`（dry-run 預覽或 --yes=<digest> 匯入）。 */
+  runClaudeImport(
+    source?: string,
+    yesArg?: string,
+    cwd?: string
+  ): Promise<{ output: string; code: number; yesDigest?: string }>
+  /** 列出 OpenCode 可用代理（內建 + 自訂）。 */
+  listOpencodeAgents(cwd?: string): Promise<AgentOption[]>
+  /** Codex app-server 進階操作。 */
+  codexExperimentalList(threadId?: string): Promise<ExperimentalFeatureItem[]>
+  codexExperimentalSet(name: string, enabled: boolean): Promise<void>
+  codexAppsList(threadId?: string): Promise<CodexAppItem[]>
+  codexImportDetect(cwd?: string): Promise<CodexImportCandidate[]>
+  codexImportRun(items: unknown[]): Promise<void>
+  codexDebugConfig(cwd?: string): Promise<HookGroupEntry[]>
+  codexWarnings(): Promise<Array<{ threadId?: string; message: string; at: number }>>
+  codexFeedbackUpload(classification: string, reason: string, threadId?: string): Promise<void>
+  codexGoal(
+    action: 'get' | 'set' | 'clear',
+    threadId: string,
+    objective?: string
+  ): Promise<{ objective?: string; status?: string }>
+  codexArchiveThread(key: string, threadId: string): Promise<void>
+  codexListThreads(limit?: number): Promise<Array<{ id: string; title: string; cwd?: string; updatedAt?: number }>>
   listSkills(provider: ProviderId, cwd?: string): Promise<SlashSkill[]>
   deleteSession(provider: ProviderId, id: string): Promise<void>
   deleteSessions(provider: ProviderId, ids: string[]): Promise<{ deleted: number; failed: number }>

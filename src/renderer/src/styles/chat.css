@@ -49,9 +49,17 @@
   display: flex;
   flex-direction: column;
   position: relative;
+  container-type: inline-size;
 }
 #chat-pane[hidden] {
   display: none;
+}
+.messages-shell {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
 }
 #messages {
   flex: 1;
@@ -61,8 +69,37 @@
   line-height: 1.62;
   user-select: text;
 }
+.scroll-bottom-btn {
+  position: absolute;
+  right: 24px;
+  bottom: 14px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid #454b58;
+  background: rgba(34, 37, 43, 0.88);
+  backdrop-filter: blur(8px);
+  color: #e4e7ee;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+  animation: fadeSlideUp 0.16s ease-out;
+  transition: background-color 0.15s, border-color 0.15s, transform 0.15s;
+}
+.scroll-bottom-btn:hover {
+  background: rgba(48, 52, 61, 0.96);
+  border-color: var(--active-accent);
+  transform: translateY(-1px);
+}
+.scroll-bottom-btn.is-streaming {
+  border-color: var(--active-accent);
+}
 .cli-stream {
-  max-width: 960px;
+  max-width: var(--chat-max-w);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -317,6 +354,37 @@
   }
 }
 
+.cli-assistant.is-live .cli-tool-line,
+.cli-assistant.is-live .cli-response-row {
+  animation: fadeSlideUp 0.16s ease-out;
+}
+.shimmer-text {
+  background: linear-gradient(90deg, var(--muted) 0%, #e5e9f2 45%, var(--muted) 90%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmerSweep 1.8s linear infinite;
+}
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes shimmerSweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
 .stream-cursor {
   display: inline-block;
   width: 7px;
@@ -325,7 +393,8 @@
   vertical-align: -0.15em;
   border-radius: 2px;
   background: var(--active-accent);
-  animation: streamBlink 0.9s infinite ease-in-out;
+  box-shadow: 0 0 6px var(--active-accent-soft);
+  animation: streamBlink 0.85s infinite ease-in-out;
 }
 @keyframes streamBlink {
   0%,
@@ -334,7 +403,20 @@
   }
   65%,
   100% {
-    opacity: 0.18;
+    opacity: 0.2;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cli-assistant.is-live .cli-tool-line,
+  .cli-assistant.is-live .cli-response-row,
+  .scroll-bottom-btn,
+  .shimmer-text,
+  .stream-cursor,
+  .pulse-dot {
+    animation: none;
+  }
+  .shimmer-text {
+    color: var(--muted);
   }
 }
 
@@ -461,8 +543,7 @@
 
 /* 輸入框上方 CLI 風格的排隊文字：一行淡色文字，沒有控制項 */
 .queue-bar {
-  max-width: 960px;
-  margin: 0 auto 6px;
+  margin-bottom: 6px;
   padding: 2px 12px;
   display: flex;
   align-items: baseline;
@@ -497,12 +578,13 @@
 #composer-wrap {
   position: relative;
   flex: none;
-  padding: 6px 24px 14px;
+  width: calc(100% - 48px);
+  max-width: var(--chat-max-w);
+  margin: 0 auto;
+  padding: 6px 0 14px;
   background: var(--bg);
 }
 .composer-card {
-  max-width: 960px;
-  margin: 0 auto;
   background: #2a2d33;
   border: 1.5px solid #404550;
   border-radius: 12px;
@@ -713,11 +795,9 @@
 #slash-menu,
 #mention-menu {
   position: absolute;
-  left: 24px;
-  right: 24px;
+  left: 0;
+  right: 0;
   bottom: calc(100% - 2px);
-  max-width: 960px;
-  margin: 0 auto;
   max-height: 260px;
   overflow-y: auto;
   background: #24272d;

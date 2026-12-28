@@ -1,14 +1,15 @@
 // 必須最先載入：設定介面語言，其他模組載入時才會用到正確的語言
 import { saveLang } from './lang'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, screen, shell } from 'electron'
-import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
-import type { ProviderId, SendPromptOptions, SessionMeta, SessionMenuAction } from '../shared/types'
-import { cancelCliLogin, getAuthStatus, logoutCli, openAuthInTerminal, startCliLogin } from './auth'
+import { existsSync, promises as fs, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import type { ProviderId, SendPromptOptions, SessionMeta, SessionMenuAction, SideQuestionOptions } from '../shared/types'
+import { cancelAllCliLogins, cancelCliLogin, getAuthStatus, logoutCli, openAuthInTerminal, startCliLogin } from './auth'
 import { checkAllClis } from './cliDetect'
 import { getProviderCapabilities } from './models'
 import { listMcp, runMcp } from './mcp'
-import { getCliUsage, listCliPlugins, readCliConfig, runCliSubcommand } from './cliCommands'
+import { getCliUsage, listClaudeOutputStyles, listCliPlugins, readCliConfig, runCliSubcommand } from './cliCommands'
 import { SESSION_STORES } from './providers'
 import { StreamRunner } from './runner'
 import { discoverSkills } from './skills'
@@ -18,6 +19,26 @@ import { checkForUpdate, runUpdate } from './update'
 import { gitDiff } from './gitDiff'
 import { runClaudeLocalCommand } from './claudeLocal'
 import { getCliSettings, setCliSetting } from './cliSettings'
+import {
+  addPermissionRule,
+  getClaudeToggle,
+  listClaudeMemories,
+  listLocalHooks,
+  listOpencodeAgents,
+  listPermissions,
+  openClaudeMemoryFile,
+  removePermissionRule,
+  runClaudeImport,
+  setClaudeToggle
+} from './cliFeatures'
+import {
+  askClaudeSideQuestion,
+  askOpencodeSideQuestion,
+  normalizeExtraDirs,
+  opencodeRevertSession,
+  opencodeUnrevertSession,
+  resolveExistingDir
+} from './sessionOps'
 import { getLang, t, type Lang } from '../shared/i18n'
 
 let win: BrowserWindow | null = null
@@ -29,27 +50,44 @@ const runner = new StreamRunner((ev) => {
 const metaFile = () => join(app.getPath('userData'), 'session-meta.json')
 const legacyCwdFile = () => join(app.getPath('userData'), 'session-cwd.json')
 let metaStore: Record<string, SessionMeta> | null = null
+let metaLoadPromise: Promise<Record<string, SessionMeta>> | null = null
+let metaSaveChain: Promise<void> = Promise.resolve()
 
 async function loadMetaStore(): Promise<Record<string, SessionMeta>> {
   if (metaStore) return metaStore
-  try {
-    metaStore = JSON.parse(await fs.readFile(metaFile(), 'utf8'))
-  } catch {
-    metaStore = {}
+  if (metaLoadPromise) return metaLoadPromise
+  metaLoadPromise = (async () => {
     try {
-      const legacy: Record<string, string> = JSON.parse(await fs.readFile(legacyCwdFile(), 'utf8'))
-      for (const [k, cwd] of Object.entries(legacy)) metaStore[k] = { cwd }
+      metaStore = JSON.parse(await fs.readFile(metaFile(), 'utf8'))
     } catch {
-      /* 沒有舊版檔案 */
+      metaStore = {}
+      try {
+        const legacy: Record<string, string> = JSON.parse(await fs.readFile(legacyCwdFile(), 'utf8'))
+        for (const [k, cwd] of Object.entries(legacy)) metaStore[k] = { cwd }
+      } catch {
+        /* 沒有舊版檔案 */
+      }
     }
-  }
-  return metaStore!
+    return metaStore!
+  })().finally(() => {
+    metaLoadPromise = null
+  })
+  return metaLoadPromise
 }
 
-async function saveMetaStore() {
-  if (!metaStore) return
-  await fs.mkdir(app.getPath('userData'), { recursive: true })
-  await fs.writeFile(metaFile(), JSON.stringify(metaStore, null, 2))
+function saveMetaStore(): Promise<void> {
+  if (!metaStore) return Promise.resolve()
+  const snapshot = JSON.stringify(metaStore, null, 2)
+  const target = metaFile()
+  const tmp = `${target}.tmp`
+  metaSaveChain = metaSaveChain
+    .catch(() => {})
+    .then(async () => {
+      await fs.mkdir(app.getPath('userData'), { recursive: true })
+      await fs.writeFile(tmp, snapshot)
+      await fs.rename(tmp, target)
+    })
+  return metaSaveChain
 }
 
 async function updateMeta(provider: ProviderId, id: string, patch: SessionMeta) {
@@ -68,6 +106,11 @@ async function updateMeta(provider: ProviderId, id: string, patch: SessionMeta) 
   if ('cwd' in patch) {
     if (patch.cwd) cur.cwd = patch.cwd
     else delete cur.cwd
+  }
+  if ('extraDirs' in patch) {
+    const dirs = normalizeExtraDirs(patch.extraDirs)
+    if (dirs.length > 0) cur.extraDirs = dirs
+    else delete cur.extraDirs
   }
   if (Object.keys(cur).length === 0) delete store[key]
   else store[key] = cur
@@ -110,7 +153,10 @@ function createWindow() {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url)
     return { action: 'deny' }
   })
-  win.webContents.on('did-start-loading', () => runner.stopAll())
+  win.webContents.on('did-start-loading', () => {
+    runner.stopAll()
+    cancelAllCliLogins()
+  })
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12') {
       win?.webContents.toggleDevTools()
@@ -123,6 +169,7 @@ function createWindow() {
 
 async function deleteSession(provider: ProviderId, id: string): Promise<void> {
   await runner.stop(id)
+  runner.forget(id)
   await SESSION_STORES[provider].remove(id)
   await removeMeta(provider, id)
 }
@@ -159,7 +206,8 @@ function registerIpc() {
         originalTitle: s.title,
         title: m.title || s.title,
         pinned: Boolean(m.pinned),
-        cwd: s.cwd || m.cwd
+        cwd: s.cwd || m.cwd,
+        ...(m.extraDirs?.length ? { extraDirs: m.extraDirs } : {})
       }
     })
   })
@@ -184,6 +232,141 @@ function registerIpc() {
   ipcMain.handle('git:diff', (_e, cwd: string) => gitDiff(String(cwd || '')))
 
   ipcMain.handle('files:search', (_e, cwd: string, query: string) => searchFiles(String(cwd || ''), String(query || '')))
+
+  ipcMain.handle('claude:outputStyles', (_e, cwd?: string) =>
+    listClaudeOutputStyles(cwd ? String(cwd) : undefined)
+  )
+
+  ipcMain.handle(
+    'session:fork',
+    (_e, provider: ProviderId, sessionId: string, cwd?: string, extraDirs?: string[]) =>
+      runner.forkSession(provider, String(sessionId || ''), cwd ? String(cwd) : undefined, extraDirs)
+  )
+
+  ipcMain.handle('session:sideQuestion', async (_e, opts: SideQuestionOptions) => {
+    if (opts.provider === 'claude') return askClaudeSideQuestion(opts)
+    if (opts.provider === 'codex') {
+      return runner.askCodexSideQuestion({
+        threadId: opts.sessionId,
+        cwd: opts.cwd,
+        prompt: opts.prompt,
+        model: opts.model,
+        effort: opts.effort
+      })
+    }
+    if (opts.provider === 'opencode') return askOpencodeSideQuestion(opts)
+    throw new Error(t('{0} 不支援旁支提問', opts.provider))
+  })
+
+  ipcMain.handle(
+    'opencode:revert',
+    async (_e, key: string, sessionId: string, messageId: string, cwd?: string) => {
+      await runner.stop(String(key || ''))
+      runner.forget(String(key || ''))
+      await opencodeRevertSession(String(sessionId || ''), String(messageId || ''), cwd ? String(cwd) : undefined)
+    }
+  )
+
+  ipcMain.handle('opencode:unrevert', async (_e, key: string, sessionId: string, cwd?: string) => {
+    await runner.stop(String(key || ''))
+    runner.forget(String(key || ''))
+    await opencodeUnrevertSession(String(sessionId || ''), cwd ? String(cwd) : undefined)
+  })
+
+  ipcMain.handle('fs:resolveDir', (_e, targetPath: string, cwd?: string) =>
+    resolveExistingDir(String(targetPath || ''), cwd ? String(cwd) : undefined)
+  )
+
+  ipcMain.handle('perm:list', (_e, provider: 'claude' | 'agy', cwd?: string) =>
+    listPermissions(provider, cwd ? String(cwd) : undefined)
+  )
+  ipcMain.handle(
+    'perm:add',
+    (_e, provider: 'claude' | 'agy', scope: 'user' | 'project' | 'local', bucket: 'allow' | 'ask' | 'deny', rule: string, cwd?: string) =>
+      addPermissionRule(provider, scope, bucket, rule, cwd ? String(cwd) : undefined)
+  )
+  ipcMain.handle(
+    'perm:remove',
+    (_e, provider: 'claude' | 'agy', scope: 'user' | 'project' | 'local', bucket: 'allow' | 'ask' | 'deny', rule: string, cwd?: string) =>
+      removePermissionRule(provider, scope, bucket, rule, cwd ? String(cwd) : undefined)
+  )
+
+  ipcMain.handle('hooks:list', (_e, provider: ProviderId, cwd?: string, sessionId?: string) => {
+    if (provider === 'codex') {
+      return runner.getCodexClient().listHooks(cwd ? String(cwd) : undefined, sessionId ? String(sessionId) : undefined)
+    }
+    if (provider === 'claude' || provider === 'agy') {
+      return listLocalHooks(provider, cwd ? String(cwd) : undefined)
+    }
+    return []
+  })
+
+  ipcMain.handle('claude:memories', (_e, cwd?: string) => listClaudeMemories(cwd ? String(cwd) : undefined))
+  ipcMain.handle('claude:openMemory', (_e, filePath: string, isDir?: boolean) =>
+    openClaudeMemoryFile(String(filePath || ''), Boolean(isDir))
+  )
+  ipcMain.handle('claude:getToggle', (_e, key: 'sandbox' | 'fast') => getClaudeToggle(key))
+  ipcMain.handle('claude:setToggle', (_e, key: 'sandbox' | 'fast', enabled: boolean) =>
+    setClaudeToggle(key, Boolean(enabled))
+  )
+  ipcMain.handle('claude:import', (_e, source?: string, yesArg?: string, cwd?: string) =>
+    runClaudeImport(source ? String(source) : undefined, yesArg ? String(yesArg) : undefined, cwd ? String(cwd) : undefined)
+  )
+  ipcMain.handle('opencode:agents', (_e, cwd?: string) => listOpencodeAgents(cwd ? String(cwd) : undefined))
+
+  ipcMain.handle('codex:expList', (_e, threadId?: string) =>
+    runner.getCodexClient().listExperimentalFeatures(threadId ? String(threadId) : undefined)
+  )
+  ipcMain.handle('codex:expSet', (_e, name: string, enabled: boolean) =>
+    runner.getCodexClient().setExperimentalFeature(String(name || ''), Boolean(enabled))
+  )
+  ipcMain.handle('codex:appsList', (_e, threadId?: string) =>
+    runner.getCodexClient().listApps(threadId ? String(threadId) : undefined)
+  )
+  ipcMain.handle('codex:importDetect', (_e, cwd?: string) =>
+    runner.getCodexClient().detectExternalImports(cwd ? String(cwd) : undefined)
+  )
+  ipcMain.handle('codex:importRun', (_e, items: unknown[]) =>
+    runner.getCodexClient().runExternalImport(Array.isArray(items) ? items : [])
+  )
+  ipcMain.handle('codex:debugConfig', (_e, cwd?: string) =>
+    runner.getCodexClient().readDebugConfig(cwd ? String(cwd) : undefined)
+  )
+  ipcMain.handle('codex:warnings', () => runner.getCodexClient().getWarnings())
+  ipcMain.handle('codex:feedback', (_e, classification: string, reason: string, threadId?: string) =>
+    runner.getCodexClient().uploadFeedback(String(classification || ''), String(reason || ''), threadId ? String(threadId) : undefined)
+  )
+  ipcMain.handle('codex:goal', (_e, action: 'get' | 'set' | 'clear', threadId: string, objective?: string) =>
+    runner.getCodexClient().threadGoal(action, String(threadId || ''), objective ? String(objective) : undefined)
+  )
+  ipcMain.handle('codex:archive', async (_e, key: string, threadId: string) => {
+    await runner.stop(String(key || ''))
+    runner.forget(String(key || ''))
+    await runner.getCodexClient().archiveThread(String(threadId || ''))
+    await removeMeta('codex', String(threadId || ''))
+  })
+  ipcMain.handle('codex:listThreads', (_e, limit?: number) => runner.getCodexClient().listThreads(limit))
+
+  ipcMain.handle('chat:export', async (_e, content: string, filename: string, cwd?: string) => {
+    const cleanName = String(filename || '').trim()
+    if (!cleanName || /[\r\n\0]/.test(cleanName)) {
+      throw new Error(t('無效的檔案名稱'))
+    }
+    const baseDir = cwd && existsSync(cwd) ? cwd : homedir()
+    const target = isAbsolute(cleanName) ? cleanName : resolve(baseDir, cleanName)
+    await fs.mkdir(dirname(target), { recursive: true })
+    await fs.writeFile(target, String(content ?? ''), 'utf8')
+    return { path: target }
+  })
+
+  ipcMain.handle('shell:openPath', async (_e, targetPath: string, cwd?: string) => {
+    const clean = String(targetPath || '').trim()
+    if (!clean || /[\r\n\0]/.test(clean)) return t('無效的路徑')
+    const baseDir = cwd && existsSync(cwd) ? cwd : homedir()
+    const target = isAbsolute(clean) ? clean : resolve(baseDir, clean)
+    if (!existsSync(target)) return t('找不到檔案或資料夾：{0}', target)
+    return shell.openPath(target)
+  })
 
   ipcMain.handle('skills:list', (_e, provider: ProviderId, cwd?: string) =>
     discoverSkills(provider, cwd)
@@ -253,7 +436,14 @@ function registerIpc() {
   )
 
   ipcMain.on('clipboard:write', (_e, text: string) => clipboard.writeText(text))
-  ipcMain.on('shell:reveal', (_e, p: string) => shell.openPath(p))
+  ipcMain.on('shell:reveal', (_e, p: string) => {
+    if (typeof p !== 'string' || !isAbsolute(p)) return
+    try {
+      if (statSync(p).isDirectory()) void shell.openPath(p)
+    } catch {
+      /* 忽略不存在的路徑 */
+    }
+  })
   ipcMain.on('shell:openExternal', (_e, url: string) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url)
   })
@@ -319,6 +509,10 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   runner.stopAll()
+  cancelAllCliLogins()
   if (process.platform !== 'darwin') app.quit()
 })
-app.on('before-quit', () => runner.stopAll())
+app.on('before-quit', () => {
+  runner.stopAll()
+  cancelAllCliLogins()
+})

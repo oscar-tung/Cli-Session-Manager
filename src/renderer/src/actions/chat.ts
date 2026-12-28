@@ -1,7 +1,8 @@
 import { ALL_PROVIDERS } from '../../../shared/providers'
-import type { OrchestratorSelection, ProviderId, SessionInfo } from '../../../shared/types'
+import type { ProviderId, SessionInfo } from '../../../shared/types'
 import { api } from '../lib/api'
 import { focusComposer } from '../lib/composer'
+import { flushPendingStreamDeltas } from '../lib/streamBuffer'
 import {
   chatKeyFor,
   closeDrawer,
@@ -18,26 +19,31 @@ import {
 import { ensureCapabilities } from './capabilities'
 import { t } from '../../../shared/i18n'
 
-export function createChatState(
+function createChatState(
   key: string,
   p: ProviderId,
-  opts: { sessionId?: string; newSessionId?: string; cwd?: string; title: string; loaded: boolean }
-): ChatViewState {
-  let savedOrch: OrchestratorSelection | undefined
-  if (p === 'agy') {
-    try {
-      const raw = localStorage.getItem('opt:orch:agy')
-      if (raw) savedOrch = JSON.parse(raw) as OrchestratorSelection
-    } catch {
-      /* 忽略 */
-    }
+  opts: {
+    sessionId?: string
+    newSessionId?: string
+    forkFromSessionId?: string
+    resumeSessionAt?: string
+    customTitle?: boolean
+    cwd?: string
+    extraDirs?: string[]
+    title: string
+    loaded: boolean
   }
+): ChatViewState {
   return {
     key,
     provider: p,
     sessionId: opts.sessionId,
     newSessionId: opts.newSessionId,
+    forkFromSessionId: opts.forkFromSessionId,
+    resumeSessionAt: opts.resumeSessionAt,
+    customTitle: opts.customTitle,
     cwd: opts.cwd,
+    extraDirs: opts.extraDirs ? [...opts.extraDirs] : [],
     title: opts.title,
     messages: [],
     loaded: opts.loaded,
@@ -49,10 +55,9 @@ export function createChatState(
     attachments: [],
     skills: [],
     skillsLoaded: false,
-    model: localStorage.getItem(`opt:model:${p}`) || '',
+    model: '',
     mode: '',
-    effort: localStorage.getItem(`opt:effort:${p}`) || '',
-    orchestrator: savedOrch
+    effort: ''
   }
 }
 
@@ -98,7 +103,7 @@ export async function showChat(key: string | null): Promise<void> {
 
   void ensureSkillsLoaded(key)
   const cap = getState().capabilities[c.provider]
-  if (!cap || cap.models.length === 0 || (!c.mode && c.cwd && (c.provider === 'claude' || c.provider === 'opencode'))) {
+  if (!cap || cap.models.length === 0 || !c.mode) {
     void ensureCapabilities(c.provider, true, c.cwd)
   }
 
@@ -131,30 +136,82 @@ export function openSession(sess: SessionInfo): void {
       s.chats[key] = createChatState(key, sess.provider, {
         sessionId: sess.id,
         cwd: sess.cwd,
+        extraDirs: sess.extraDirs,
         title: sess.title,
         loaded: false
       })
     } else {
       c.title = sess.title
       if (sess.cwd && !c.cwd) c.cwd = sess.cwd
+      if (sess.extraDirs?.length && c.extraDirs.length === 0) c.extraDirs = [...sess.extraDirs]
     }
   })
   void showChat(key)
 }
 
-export function startNewSession(cwd: string, rememberLast: boolean, p: ProviderId = getState().provider): void {
-  if (rememberLast) localStorage.setItem(`lastCwd:${p}`, cwd)
+export function startNewSession(cwd: string, p: ProviderId = getState().provider, extraDirs?: string[]): void {
   const id = crypto.randomUUID()
   const key = p === 'claude' ? id : `new-${id}`
   mutate((s) => {
     s.chats[key] = createChatState(key, p, {
       newSessionId: p === 'claude' ? id : undefined,
       cwd,
+      extraDirs,
       title: t('新對話'),
       loaded: true
     })
   })
   void showChat(key)
+}
+
+/** 從既有對話建立分支或回溯（延遲至下次送出訊息才真正於 CLI 建立分支）。 */
+export function createForkedChat(
+  source: ChatViewState,
+  opts: {
+    title: string
+    customTitle?: boolean
+    messages: ChatViewState['messages']
+    draft?: string
+    resumeSessionAt?: string
+    switchTo: boolean
+  }
+): string {
+  const key = crypto.randomUUID()
+  mutate((s) => {
+    const c = createChatState(key, source.provider, {
+      forkFromSessionId: source.sessionId,
+      resumeSessionAt: opts.resumeSessionAt,
+      customTitle: opts.customTitle,
+      cwd: source.cwd,
+      extraDirs: source.extraDirs,
+      title: opts.title,
+      loaded: true
+    })
+    c.messages = opts.messages
+    c.draft = opts.draft ?? ''
+    c.model = source.model
+    c.mode = source.mode
+    c.effort = source.effort
+    c.orchestrator = source.orchestrator ? { ...source.orchestrator } : undefined
+    s.chats[key] = c
+  })
+  if (opts.switchTo) void showChat(key)
+  return key
+}
+
+/** 重新從本機 CLI 紀錄載入對話訊息（用於 /undo、/redo 後同步畫面）。 */
+export async function reloadChatTranscript(key: string): Promise<ChatViewState['messages']> {
+  const c = getChat(key)
+  if (!c?.sessionId) return []
+  const res = await api.loadTranscript(c.provider, c.sessionId)
+  mutate((s) => {
+    const chat = s.chats[key]
+    if (!chat) return
+    chat.messages = res.messages
+    chat.loaded = true
+    if (res.cwd && !chat.cwd) chat.cwd = res.cwd
+  })
+  return res.messages
 }
 
 /** 開啟「新 session」對話框。 */
@@ -192,6 +249,7 @@ export function restoreQueuedToComposer(key: string): boolean {
 
 export async function stopChat(key: string): Promise<void> {
   if (!getChat(key)) return
+  flushPendingStreamDeltas(key)
   // 比照 Claude Code：中斷時把排隊訊息退回輸入框，而不是送出。
   restoreQueuedToComposer(key)
   await api.stopPrompt(key)
@@ -230,8 +288,6 @@ export function setChatOption(key: string, field: 'model' | 'mode' | 'effort', v
   updateChat(key, (c) => {
     c[field] = value
   })
-  const c = getChat(key)
-  if (c && field !== 'mode') localStorage.setItem(`opt:${field}:${c.provider}`, value)
 }
 
 export function cycleChatMode(key: string): void {
@@ -244,7 +300,7 @@ export function cycleChatMode(key: string): void {
   const idx = modes.findIndex((m) => m.id === cur)
   const next = modes[(idx >= 0 ? idx + 1 : 0) % modes.length]
   setChatOption(key, 'mode', next.id)
-  showToast(t('模式已切換：{0}{1}', next.id, next.description ? `（${next.description}）` : ''))
+  showToast(next.description ? t('模式已切換：{0}（{1}）', next.id, next.description) : t('模式已切換：{0}', next.id))
 }
 
 export function replyPermission(key: string, optionId: string): void {

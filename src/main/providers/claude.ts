@@ -3,9 +3,9 @@ import { join, resolve, sep } from 'node:path'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
 import { claudeDir } from '../cliPaths'
 import { summarizeToolArgs } from '../toolSummary'
+import { oneLine, UUID } from '../validate'
 
 const ROOT = join(claudeDir(), 'projects')
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HEAD_BYTES = 512 * 1024
 const TAIL_BYTES = 128 * 1024
 
@@ -17,6 +17,7 @@ export async function listClaudeSessions(): Promise<SessionInfo[]> {
     return []
   }
   const tasks: Promise<SessionInfo | null>[] = []
+  const seenFiles = new Set<string>()
   for (const d of dirs) {
     const dir = join(ROOT, d)
     let files: string[]
@@ -29,8 +30,13 @@ export async function listClaudeSessions(): Promise<SessionInfo[]> {
       if (!f.endsWith('.jsonl')) continue
       const id = f.slice(0, -6)
       if (!UUID.test(id)) continue
-      tasks.push(readSession(join(dir, f), id).catch(() => null))
+      const file = join(dir, f)
+      seenFiles.add(file)
+      tasks.push(readSession(file, id).catch(() => null))
     }
+  }
+  for (const k of cache.keys()) {
+    if (!seenFiles.has(k)) cache.delete(k)
   }
   const all = await Promise.all(tasks)
   return all
@@ -108,7 +114,7 @@ async function parseSession(
   return {
     id,
     provider: 'claude',
-    title: oneLine(explicitTitle || firstUser || '(untitled)'),
+    title: oneLine(explicitTitle || firstUser || '(untitled)', 120),
     cwd,
     updatedAt: stat.mtimeMs,
     sizeBytes: stat.size
@@ -135,11 +141,6 @@ function userText(content: unknown): string | undefined {
   text = text.trim()
   if (!text || text.startsWith('<') || text.startsWith('Caveat:')) return
   return text
-}
-
-function oneLine(s: string): string {
-  const l = s.replace(/\s+/g, ' ').trim()
-  return l.length > 120 ? l.slice(0, 117) + '…' : l
 }
 
 export async function deleteClaudeSession(id: string): Promise<void> {
@@ -231,6 +232,7 @@ export async function loadClaudeTranscript(
       if (!txt && !imageCount) continue
       messages.push({
         id: o.uuid || `u-${messages.length}`,
+        checkpointId: typeof o.uuid === 'string' && UUID.test(o.uuid) ? o.uuid : undefined,
         role: 'user',
         text: txt ?? '',
         imageCount: imageCount || undefined,
@@ -238,10 +240,12 @@ export async function loadClaudeTranscript(
       })
     } else if (o.type === 'assistant' && o.message?.role === 'assistant') {
       const apiId: string = o.message.id || o.uuid || `a-${messages.length}`
+      const lineCheckpoint = typeof o.uuid === 'string' && UUID.test(o.uuid) ? o.uuid : undefined
       let entry = msgByApiId.get(apiId)
       if (!entry) {
         entry = {
           id: apiId,
+          checkpointId: lineCheckpoint,
           role: 'assistant',
           text: '',
           model: o.message.model,
@@ -250,6 +254,8 @@ export async function loadClaudeTranscript(
         }
         msgByApiId.set(apiId, entry)
         messages.push(entry)
+      } else if (lineCheckpoint) {
+        entry.checkpointId = lineCheckpoint
       }
       const parts = Array.isArray(o.message.content) ? o.message.content : []
       for (const p of parts) {
@@ -266,7 +272,7 @@ export async function loadClaudeTranscript(
             entry.tools!.push({
               id: tid,
               name: p.name,
-              summary: summarizeToolArgs(p.name, p.input),
+              summary: summarizeToolArgs(p.input),
               status: 'done'
             })
           }

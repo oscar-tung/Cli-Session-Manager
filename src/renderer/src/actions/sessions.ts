@@ -1,10 +1,20 @@
-import { ALL_PROVIDERS, providerName } from '../../../shared/providers'
+import { ALL_PROVIDERS, buildResumeCommandLine, providerName } from '../../../shared/providers'
 import type { ProviderId, SessionInfo } from '../../../shared/types'
 import { api } from '../lib/api'
 import { fmtSize } from '../lib/util'
-import { chatKeyFor, getState, mutate, setStatus, type ConfirmOptions, type ListView } from '../store'
+import {
+  chatKeyFor,
+  getState,
+  isInstalled,
+  mutate,
+  setStatus,
+  visibleSessions,
+  type ConfirmOptions,
+  type GroupMode,
+  type ListView
+} from '../store'
 import { ensureCapabilities } from './capabilities'
-import { forgetChat, showChat, stopChat } from './chat'
+import { forgetChat, openSession, showChat, stopChat } from './chat'
 import { locale, t } from '../../../shared/i18n'
 
 export async function detectClis(force = false): Promise<void> {
@@ -34,30 +44,37 @@ export async function refresh(p?: ProviderId, quiet = false): Promise<void> {
   return refreshOne(p, quiet)
 }
 
+const refreshSeq: Partial<Record<ProviderId, number>> = {}
+
 async function refreshOne(p: ProviderId, quiet: boolean): Promise<void> {
+  const seq = (refreshSeq[p] = (refreshSeq[p] ?? 0) + 1)
   {
     const s = getState()
     if (!s.cliStatuses[p] || !s.capabilities[p]) await detectClis(false)
   }
-  const setList = (list: SessionInfo[]) =>
+  const setList = (list: SessionInfo[]) => {
+    if (refreshSeq[p] !== seq) return
     mutate((s) => {
       s.sessions[p] = list
       s.loaded[p] = true
     })
+  }
 
   const st = getState().cliStatuses[p]
   if (st && !st.installed) {
     setList(await api.listSessions(p).catch(() => []))
-    if (p === getState().view) setStatus(t('{0} 尚未安裝', providerName(p)))
+    if (refreshSeq[p] === seq && p === getState().view) setStatus(t('{0} 尚未安裝', providerName(p)))
     return
   }
 
   if (!quiet) setStatus(t('載入中…'))
   try {
     const list = await api.listSessions(p)
+    if (refreshSeq[p] !== seq) return
     setList(list)
     if (!quiet || p === getState().view) setStatus(t('{0} 個 session · 更新於 {1}', list.length, new Date().toLocaleTimeString(locale())))
   } catch (e: any) {
+    if (refreshSeq[p] !== seq) return
     mutate((s) => {
       s.loaded[p] = true
     })
@@ -164,7 +181,7 @@ export function toggleSelected(id: string): void {
 let confirmResolve: ((ok: boolean) => void) | null = null
 
 /** 顯示刪除確認對話框；確認時 resolve 為 true。 */
-export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
+function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
   confirmResolve?.(false)
   mutate((s) => {
     s.confirm = opts
@@ -239,6 +256,65 @@ export async function batchDeleteSessions(targets: SessionInfo[], label: string)
   }
   exitSelectMode()
   setStatus(failed > 0 ? t('已刪除 {0} 個，失敗 {1} 個', deleted, failed) : t('已刪除 {0} 個 session', deleted), failed > 0)
+}
+
+export function setProviderMenuOpen(open: boolean): void {
+  mutate((s) => {
+    s.providerMenuOpen = open
+  })
+}
+
+export function openCleanModal(): void {
+  mutate((s) => {
+    s.modal = { type: 'clean' }
+  })
+}
+
+export function toggleNotifyEnabled(): void {
+  const next = !getState().notifyEnabled
+  localStorage.setItem('notifyEnabled', next ? '1' : '0')
+  mutate((s) => {
+    s.notifyEnabled = next
+  })
+  setStatus(next ? t('已開啟桌面通知') : t('已靜音桌面通知'))
+}
+
+export function setSearchFilter(filter: string): void {
+  mutate((s) => {
+    s.filter = filter
+  })
+}
+
+export function setGroupMode(mode: GroupMode): void {
+  localStorage.setItem('groupMode', mode)
+  mutate((s) => {
+    s.groupMode = mode
+  })
+}
+
+export function toggleSelectAll(): void {
+  const vis = visibleSessions(getState())
+  mutate((s) => {
+    const all = vis.length > 0 && vis.every((x) => s.selectedIds.includes(x.id))
+    s.selectedIds = all ? [] : vis.map((x) => x.id)
+  })
+}
+
+export async function onSessionContextMenu(s: SessionInfo): Promise<void> {
+  const action = await api.sessionMenu({ pinned: Boolean(s.pinned) })
+  if (action === 'open') openSession(s)
+  else if (action === 'open-terminal') {
+    if (!isInstalled(getState(), s.provider)) setStatus(t('尚未安裝 {0}', providerName(s.provider)), true)
+    else await api.openInTerminal(s.provider, s.id, s.cwd)
+  } else if (action === 'pin') await togglePin(s)
+  else if (action === 'rename') openRenameModal(s)
+  else if (action === 'copy-command') {
+    api.copyText(buildResumeCommandLine(s.provider, s.id))
+    setStatus(t('已複製 resume 指令'))
+  } else if (action === 'reveal') {
+    if (s.cwd) api.revealFolder(s.cwd)
+    else setStatus(t('不知道這個 session 的工作目錄'), true)
+  } else if (action === 'delete') await deleteSession(s)
 }
 
 /** 清理對話框中的快速清理預設選項（已釘選的 session 一律保留）。 */

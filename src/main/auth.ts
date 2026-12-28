@@ -7,10 +7,9 @@ import { execCliCapture } from './cliExec'
 import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { openCommandInSystemTerminal } from './terminal'
+import { SAFE_ARG, stripAnsi } from './validate'
 import { locale, t } from '../shared/i18n'
 
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
-const SAFE_ARG = /^[0-9A-Za-z._:@/-]+$/
 const activeLoginProcs = new Map<ProviderId, ChildProcess>()
 
 type StatusFields = Omit<AuthStatusInfo, 'provider' | 'raw'>
@@ -133,7 +132,7 @@ export async function startCliLogin(
       if (activeLoginProcs.get(provider) === child) {
         activeLoginProcs.delete(provider)
       }
-      resolve({ code, output: out.replace(ANSI, '').replace(/\r/g, '').trim() })
+      resolve({ code, output: stripAnsi(out).replace(/\r/g, '').trim() })
     }
 
     const timer = setTimeout(() => {
@@ -159,6 +158,12 @@ export function cancelCliLogin(provider: ProviderId): void {
   if (!child) return
   activeLoginProcs.delete(provider)
   void killTree(child)
+}
+
+export function cancelAllCliLogins(): void {
+  for (const provider of [...activeLoginProcs.keys()]) {
+    cancelCliLogin(provider)
+  }
 }
 
 export async function logoutCli(provider: ProviderId, cwd?: string): Promise<McpRunResult> {

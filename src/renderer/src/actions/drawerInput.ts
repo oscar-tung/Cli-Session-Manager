@@ -3,19 +3,23 @@ import { providerName } from '../../../shared/providers'
 import { api } from '../lib/api'
 import { composerElement, focusComposer } from '../lib/composer'
 import { resolveOrchSelection } from '../lib/util'
-import { closeDrawer, getState, mutate, selectActiveChat, showToast, updateChat, type ChatViewState } from '../store'
+import { closeDrawer, getChat, getState, mutate, selectActiveChat, showToast, updateChat, type ChatViewState } from '../store'
 import { ensureCapabilities } from './capabilities'
-import { setChatOption } from './chat'
+import { createForkedChat, openSession, reloadChatTranscript, setChatOption, startNewSession } from './chat'
 import {
   commitOrchestratorSelection,
   cycleOrchField,
   modelLabel,
   openConfigDrawer,
   openDoctorDrawer,
+  openExperimentalDrawer,
+  openExtraDirsDrawer,
+  openHooksDrawer,
   openLoginDrawer,
   openMcpDrawer,
   openModeDrawer,
   openModelDrawer,
+  openPermissionsDrawer,
   openPluginsDrawer,
   openUsageDrawer,
   runLoginFlow,
@@ -28,11 +32,11 @@ import {
   showPluginPicker,
   stepOrchField
 } from './drawer'
-import { sendCurrentPrompt, visibleSlashItems } from './send'
+import { dispatchCodexReview, sendCurrentPrompt, visibleSlashItems } from './send'
 import { t } from '../../../shared/i18n'
 
 /** 面板中的 Esc：動作選擇器回到清單，其他情況直接關閉。 */
-export function cancelDrawer(c: ChatViewState): void {
+function cancelDrawer(c: ChatViewState): void {
   const d = getState().drawer
   if (!d) return
   if (d.pickerKind === 'mcp-action' && d.servers) showMcpServerPicker(c, d.servers)
@@ -73,6 +77,190 @@ export async function chooseDrawerChoice(c: ChatViewState, idx: number): Promise
       setChatOption(c.key, 'effort', val)
       closeDrawer()
       showToast(t('已切換思考強度：{0}', val || t('預設')))
+      return
+    case 'session': {
+      const hit = getState().sessions[c.provider].find((s) => s.id === val)
+      closeDrawer()
+      if (hit) {
+        openSession(hit)
+        showToast(t('已切換至：{0}', hit.title))
+      }
+      return
+    }
+    case 'message': {
+      const msgIdx = Number(val)
+      const targetMsg = Number.isInteger(msgIdx) ? c.messages[msgIdx] : undefined
+      closeDrawer()
+      if (!targetMsg) return
+      if (d.messageAction === 'opencode-undo') {
+        if (!c.sessionId) return
+        try {
+          await api.opencodeRevert(c.key, c.sessionId, targetMsg.id, c.cwd)
+          await reloadChatTranscript(c.key)
+          if (targetMsg.text) {
+            updateChat(c.key, (chat) => {
+              chat.draft = targetMsg.text
+            })
+            focusComposer(true)
+          }
+          showToast(t('已復原至該訊息之前（可用 /redo 恢復）'))
+        } catch (e) {
+          showToast(t('復原失敗：{0}', (e as Error).message), true)
+        }
+        return
+      }
+      // Claude /rewind：找出該訊息之前最後一個有效的 checkpointId
+      const prefix = c.messages.slice(0, msgIdx)
+      let resumeAt: string | undefined
+      for (let i = prefix.length - 1; i >= 0; i--) {
+        if (prefix[i].checkpointId) {
+          resumeAt = prefix[i].checkpointId
+          break
+        }
+      }
+      if (!resumeAt || !c.sessionId) {
+        startNewSession(c.cwd || (await api.ensureScratchDir()), c.provider, c.extraDirs)
+        const nextKey = getState().activeKey
+        if (nextKey && targetMsg.text) {
+          updateChat(nextKey, (chat) => {
+            chat.draft = targetMsg.text
+          })
+          focusComposer(true)
+        }
+        showToast(t('已建立回溯新對話（未修改磁碟檔案）'))
+        return
+      }
+      createForkedChat(c, {
+        title: t('{0} (回溯)', c.title),
+        customTitle: true,
+        messages: prefix.map((m) => ({ ...m, streaming: false })),
+        draft: targetMsg.text,
+        resumeSessionAt: resumeAt,
+        switchTo: true
+      })
+      showToast(t('已建立回溯分支，送出下一則訊息後生效（未修改磁碟檔案）'))
+      return
+    }
+    case 'extra-dir': {
+      if (val === '__add__') {
+        const picked = await api.pickFolder(c.cwd)
+        if (!picked) return
+        if (!c.extraDirs.includes(picked)) {
+          const nextDirs = [...c.extraDirs, picked]
+          updateChat(c.key, (chat) => {
+            chat.extraDirs = nextDirs
+          })
+          if (c.sessionId) void api.updateMeta(c.provider, c.sessionId, { extraDirs: nextDirs })
+          showToast(t('已附加目錄：{0}', picked))
+        }
+        const latest = getChat(c.key)
+        if (latest) openExtraDirsDrawer(latest)
+        return
+      }
+      const nextDirs = c.extraDirs.filter((x) => x !== val)
+      updateChat(c.key, (chat) => {
+        chat.extraDirs = nextDirs
+      })
+      if (c.sessionId) void api.updateMeta(c.provider, c.sessionId, { extraDirs: nextDirs })
+      showToast(t('已移除附加目錄：{0}', val))
+      const latest = getChat(c.key)
+      if (latest) openExtraDirsDrawer(latest)
+      return
+    }
+    case 'output-style':
+      closeDrawer()
+      try {
+        await api.setCliSetting('claude', 'outputStyle', val)
+        showToast(t('已切換回覆風格：{0}', val))
+      } catch (e) {
+        showToast(t('設定失敗：{0}', (e as Error).message), true)
+      }
+      return
+    case 'toggle':
+      if (!d.toggleKey) return
+      closeDrawer()
+      try {
+        if (d.toggleMode === 'claude-sandbox') {
+          await api.setClaudeToggle('sandbox', val === 'true')
+        } else if (d.toggleMode === 'claude-fast') {
+          await api.setClaudeToggle('fast', val === 'true')
+        } else if (d.toggleMode === 'codex-fast') {
+          await api.setCliSetting('codex', 'service_tier', val === 'true' ? 'fast' : '')
+        } else {
+          await api.setCliSetting(c.provider, d.toggleKey, val)
+        }
+        showToast(t('已更新 {0}', d.toggleKey))
+      } catch (e) {
+        showToast(t('設定失敗：{0}', (e as Error).message), true)
+      }
+      return
+    case 'permission': {
+      const rule = d.permRules?.[Number(val)]
+      if (!rule || (c.provider !== 'claude' && c.provider !== 'agy')) return
+      try {
+        await api.removePermissionRule(c.provider, rule.scope, rule.bucket, rule.rule, c.cwd)
+        showToast(t('已移除權限規則：{0}', rule.rule))
+        await openPermissionsDrawer(c)
+      } catch (e) {
+        showToast(t('移除失敗：{0}', (e as Error).message), true)
+      }
+      return
+    }
+    case 'memory': {
+      const mem = d.memoryFiles?.[Number(val)]
+      if (!mem) return
+      closeDrawer()
+      const err = await api.openMemoryFile(mem.path, mem.isDir)
+      if (err) showToast(err, true)
+      else showToast(t('已開啟：{0}', mem.label))
+      return
+    }
+    case 'experimental': {
+      const feat = d.expFeatures?.find((f) => f.name === val)
+      if (!feat) return
+      try {
+        await api.codexExperimentalSet(feat.name, !feat.enabled)
+        showToast(t('已更新 {0}', feat.displayName || feat.name))
+        await openExperimentalDrawer(c)
+      } catch (e) {
+        showToast(t('設定失敗：{0}', (e as Error).message), true)
+      }
+      return
+    }
+    case 'review':
+      closeDrawer()
+      if (val === 'uncommitted') {
+        void dispatchCodexReview(c.key, '/review', { type: 'uncommittedChanges' })
+      } else if (val.startsWith('base:')) {
+        const branch = val.slice(5)
+        void dispatchCodexReview(c.key, `/review (${branch})`, { type: 'baseBranch', branch })
+      } else if (val === 'custom-prompt') {
+        updateChat(c.key, (chat) => {
+          chat.draft = '/review '
+        })
+        focusComposer(true)
+      }
+      return
+    case 'app':
+      closeDrawer()
+      updateChat(c.key, (chat) => {
+        chat.draft = chat.draft.trim() ? `${chat.draft} @${val} ` : `@${val} `
+      })
+      focusComposer(true)
+      return
+    case 'agent':
+      closeDrawer()
+      setChatOption(c.key, 'mode', val)
+      showToast(t('已切換代理：{0}', val))
+      return
+    case 'feedback':
+      closeDrawer()
+      try {
+        await api.codexFeedbackUpload(val, d.feedbackPrompt || '', c.sessionId)
+        showToast(t('已送出意見回饋'))
+      } catch (e) {
+        showToast(t('送出失敗：{0}', (e as Error).message), true)
+      }
       return
     case 'mcp-server': {
       const server = d.servers?.find((s) => s.name === val)
@@ -173,6 +361,30 @@ export async function handleDrawerAction(actId: string): Promise<void> {
       return
     case 'auth-logout':
       return runLogoutFlow(c)
+    case 'perm-refresh':
+      return openPermissionsDrawer(c)
+    case 'hooks-refresh':
+      return openHooksDrawer(c)
+    case 'claude-import-confirm':
+      if (!d.importDigest) return
+      closeDrawer()
+      try {
+        const res = await api.runClaudeImport(d.importSource, `--yes=${d.importDigest}`, c.cwd)
+        showToast(res.code === 0 ? t('已完成設定匯入') : res.output || t('匯入未完成'), res.code !== 0)
+      } catch (e) {
+        showToast(t('匯入失敗：{0}', (e as Error).message), true)
+      }
+      return
+    case 'codex-import-confirm':
+      if (!d.codexImportItems?.length) return
+      closeDrawer()
+      try {
+        await api.codexImportRun(d.codexImportItems.map((x) => x.raw))
+        showToast(t('已完成 Codex 設定匯入'))
+      } catch (e) {
+        showToast(t('匯入失敗：{0}', (e as Error).message), true)
+      }
+      return
   }
 }
 

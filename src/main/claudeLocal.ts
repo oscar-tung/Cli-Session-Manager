@@ -11,8 +11,8 @@ import { resolveCliBinary } from './cliDetect'
 import { claudeDir } from './cliPaths'
 import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
+import { SAFE_ID } from './validate'
 
-const SAFE_ID = /^[0-9A-Za-z_-]+$/
 const ALLOWED = new Set(['usage', 'context', 'config'])
 
 export async function runClaudeLocalCommand(name: string, sessionId?: string, cwd?: string, extra = ''): Promise<string> {
@@ -50,6 +50,19 @@ export async function runClaudeLocalCommand(name: string, sessionId?: string, cw
       else resolve(text)
     }
     const timer = setTimeout(() => finish(new Error('timeout')), 60000)
+    const handleLine = (rawLine: string) => {
+      const line = rawLine.trim()
+      if (!line) return
+      try {
+        const obj = JSON.parse(line)
+        if (obj.type === 'result') {
+          if (obj.is_error) finish(new Error(String(obj.result || 'error')))
+          else finish(null, String(obj.result ?? ''))
+        }
+      } catch {
+        /* 非 JSON 行略過 */
+      }
+    }
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (d: string) => {
       buf += d
@@ -57,24 +70,20 @@ export async function runClaudeLocalCommand(name: string, sessionId?: string, cw
       while ((i = buf.indexOf('\n')) !== -1) {
         const line = buf.slice(0, i)
         buf = buf.slice(i + 1)
-        try {
-          const obj = JSON.parse(line)
-          if (obj.type === 'result') {
-            if (obj.is_error) finish(new Error(String(obj.result || 'error')))
-            else finish(null, String(obj.result ?? ''))
-          }
-        } catch {
-          /* 非 JSON 行略過 */
-        }
+        handleLine(line)
       }
     })
     child.on('error', (e) => finish(e))
-    child.on('close', () => finish(new Error(t('執行發生錯誤'))))
+    child.on('close', () => {
+      if (buf.trim()) handleLine(buf)
+      finish(new Error(t('執行發生錯誤')))
+    })
+    child.stdin?.on('error', () => {})
     child.stdin?.end(JSON.stringify({ type: 'user', message: { role: 'user', content: extra ? `/${name} ${extra}` : `/${name}` } }) + '\n')
   })
 }
 
-export interface ClaudeConfigItem {
+interface ClaudeConfigItem {
   key: string
   /** 可選的值；undefined 表示自由輸入（例如 language） */
   options?: string[]
@@ -88,19 +97,20 @@ let configKeys: ClaudeConfigItem[] = []
 export async function getClaudeConfig(): Promise<ClaudeConfigItem[]> {
   const text = await runClaudeLocalCommand('config')
   const current = { ...readJson(join(homedir(), '.claude.json')), ...readJson(join(claudeDir(), 'settings.json')) }
-  configKeys = []
+  const items: ClaudeConfigItem[] = []
   for (const line of text.split('\n')) {
     const m = line.match(/^\s+([A-Za-z][\w]*)=(.+)$/)
     if (!m) continue
     const raw = m[2].trim()
     const v = current[m[1]]
-    configKeys.push({
+    items.push({
       key: m[1],
       options: /^<.+>$/.test(raw) ? undefined : raw.split('|'),
       value: v === undefined || v === null || typeof v === 'object' ? undefined : String(v)
     })
   }
-  return configKeys
+  configKeys = items
+  return items
 }
 
 /** 用 /config key=value 交給 Claude 寫入，只接受 /config 列出的項目與選項。 */

@@ -1,17 +1,17 @@
-import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ChatMessage, SessionInfo, ToolCallItem } from '../../shared/types'
 import { resolveCliBinary } from '../cliDetect'
 import { opencodeDataDir } from '../cliPaths'
+import { execFileWithKillTree } from '../procUtil'
 import { getShellEnv } from '../shellEnv'
 import { summarizeToolArgs } from '../toolSummary'
 import { t } from '../../shared/i18n'
 
 export const OPENCODE_ID = /^[0-9A-Za-z_-]{4,80}$/
 
-export function opencodeDbPath(): string {
+function opencodeDbPath(): string {
   return join(opencodeDataDir(), 'opencode.db')
 }
 
@@ -57,17 +57,11 @@ export async function deleteOpencodeSession(id: string): Promise<void> {
   if (!resolved) {
     throw new Error(t('找不到 opencode CLI'))
   }
-  await new Promise<void>((resolve, reject) => {
-    execFile(
-      resolved.file,
-      [...resolved.prefixArgs, 'session', 'delete', id],
-      { env: env as NodeJS.ProcessEnv, windowsHide: true, timeout: 15000 },
-      (err) => {
-        if (err) reject(err)
-        else resolve()
-      }
-    )
+  const { code, stderr } = await execFileWithKillTree(resolved.file, [...resolved.prefixArgs, 'session', 'delete', id], {
+    env: env as NodeJS.ProcessEnv,
+    timeoutMs: 15000
   })
+  if (code !== 0) throw new Error((stderr || `opencode exited with ${code}`).trim())
 }
 
 export async function loadOpencodeTranscript(id: string): Promise<{ messages: ChatMessage[]; cwd?: string }> {
@@ -78,13 +72,30 @@ export async function loadOpencodeTranscript(id: string): Promise<{ messages: Ch
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
     let cwd: string | undefined
+    let revertMsgId: string | undefined
     try {
-      const sRow = db.prepare('SELECT directory FROM session_v2 WHERE id = ?').get(id) as
-        | { directory?: string }
+      const sRow = db.prepare('SELECT directory, revert FROM session_v2 WHERE id = ?').get(id) as
+        | { directory?: string; revert?: string | null }
         | undefined
       if (typeof sRow?.directory === 'string' && sRow.directory) cwd = sRow.directory
+      if (typeof sRow?.revert === 'string' && sRow.revert.trim()) {
+        try {
+          const rev = JSON.parse(sRow.revert)
+          const mid = typeof rev === 'string' ? rev : rev?.messageID || rev?.messageId
+          if (typeof mid === 'string' && mid) revertMsgId = mid
+        } catch {
+          /* 忽略非 JSON 格式 */
+        }
+      }
     } catch {
-      /* 忽略 */
+      try {
+        const sRow = db.prepare('SELECT directory FROM session WHERE id = ?').get(id) as
+          | { directory?: string }
+          | undefined
+        if (typeof sRow?.directory === 'string' && sRow.directory) cwd = sRow.directory
+      } catch {
+        /* 忽略 */
+      }
     }
 
     const msgRows = db
@@ -104,6 +115,7 @@ export async function loadOpencodeTranscript(id: string): Promise<{ messages: Ch
 
     const messages: ChatMessage[] = []
     for (const m of msgRows) {
+      if (revertMsgId && m.id === revertMsgId) break
       let data: any = {}
       try {
         data = JSON.parse(m.data)
@@ -161,7 +173,7 @@ export async function loadOpencodeTranscript(id: string): Promise<{ messages: Ch
             tools.push({
               id: String(p.id || part.call_id || `t-${part.ordinal}`),
               name,
-              summary: summarizeToolArgs(name, p.state?.input),
+              summary: summarizeToolArgs(p.state?.input),
               status: st === 'error' ? 'error' : st === 'running' ? 'running' : 'done'
             })
           }

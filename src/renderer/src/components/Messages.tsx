@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatMessage, ToolCallItem } from '../../../shared/types'
 import { api } from '../lib/api'
-import { injectStreamCursor, renderMarkdown } from '../lib/markdown'
+import { injectStreamCursor, renderMarkdown, splitMarkdownBlocks } from '../lib/markdown'
 import { selectActiveChat, useStore } from '../store'
 import { t } from '../../../shared/i18n'
 
@@ -12,36 +12,100 @@ export function MessageList() {
   const chatKey = useStore((s) => s.activeKey)
   const loaded = useStore((s) => selectActiveChat(s)?.loaded ?? false)
   const messages = useStore((s) => selectActiveChat(s)?.messages)
+  const running = useStore((s) => selectActiveChat(s)?.running ?? false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const [awayFromBottom, setAwayFromBottom] = useState(false)
+  const followRaf = useRef<number | null>(null)
+  const lastFollowTs = useRef(0)
   const count = messages?.length ?? 0
 
-  const toBottom = () => {
+  const stopSmoothFollow = () => {
+    if (followRaf.current !== null) {
+      cancelAnimationFrame(followRaf.current)
+      followRaf.current = null
+    }
+  }
+
+  const toBottomImmediate = () => {
+    stopSmoothFollow()
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
+  }
+
+  const scheduleSmoothFollow = () => {
+    if (followRaf.current !== null) return
+    lastFollowTs.current = performance.now()
+    const step = (now: number) => {
+      const el = scrollRef.current
+      if (!el || !stick.current) {
+        followRaf.current = null
+        return
+      }
+      const targetTop = Math.max(0, el.scrollHeight - el.clientHeight)
+      const diff = targetTop - el.scrollTop
+      if (diff <= 1.5) {
+        el.scrollTop = targetTop
+        followRaf.current = null
+        return
+      }
+      const dt = Math.min(50, Math.max(1, now - lastFollowTs.current))
+      lastFollowTs.current = now
+      const alpha = 1 - Math.exp(-dt * 0.018)
+      el.scrollTop += Math.max(1, diff * alpha)
+      followRaf.current = requestAnimationFrame(step)
+    }
+    followRaf.current = requestAnimationFrame(step)
   }
 
   // 新對話或剛送出的 prompt，一律捲到最底部。
   useLayoutEffect(() => {
     stick.current = true
-    toBottom()
+    setAwayFromBottom(false)
+    toBottomImmediate()
   }, [chatKey, loaded, count])
 
-  // 使用者沒有往上捲時，跟隨串流輸出。
+  // 使用者沒有往上捲時，平滑跟隨串流輸出。
   useEffect(() => {
     const content = contentRef.current
     if (!content) return
     const ro = new ResizeObserver(() => {
-      if (stick.current) toBottom()
+      if (stick.current) scheduleSmoothFollow()
     })
     ro.observe(content)
-    return () => ro.disconnect()
+    return () => {
+      ro.disconnect()
+      stopSmoothFollow()
+    }
   }, [])
+
+  const detachStick = () => {
+    stick.current = false
+    stopSmoothFollow()
+    setAwayFromBottom(true)
+  }
 
   const onScroll = () => {
     const el = scrollRef.current
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX
+    if (nearBottom) {
+      stick.current = true
+      setAwayFromBottom(false)
+    } else if (followRaf.current === null) {
+      stick.current = false
+      setAwayFromBottom(true)
+    }
+  }
+
+  const jumpToBottom = () => {
+    const el = scrollRef.current
+    if (!el) return
+    stick.current = true
+    setAwayFromBottom(false)
+    stopSmoothFollow()
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }
 
   // 連結與程式碼複製按鈕位於渲染後的 Markdown HTML 中，因此用事件委派處理。
@@ -69,10 +133,34 @@ export function MessageList() {
   else body = messages.map((m) => <MessageRow key={m.id} m={m} />)
 
   return (
-    <div id="messages" ref={scrollRef} onScroll={onScroll} onClick={onClick}>
-      <div className="cli-stream" ref={contentRef}>
-        {body}
+    <div className="messages-shell">
+      <div
+        id="messages"
+        ref={scrollRef}
+        onScroll={onScroll}
+        onWheel={(e) => {
+          if (e.deltaY < 0) detachStick()
+        }}
+        onPointerDown={() => {
+          if (followRaf.current !== null) detachStick()
+        }}
+        onClick={onClick}
+      >
+        <div className="cli-stream" ref={contentRef}>
+          {body}
+        </div>
       </div>
+      {awayFromBottom && (
+        <button
+          type="button"
+          className={`scroll-bottom-btn${running ? ' is-streaming' : ''}`}
+          onClick={jumpToBottom}
+          title={t('回到底部')}
+        >
+          {running && <span className="pulse-dot" />}
+          <span>↓ {t('回到底部')}</span>
+        </button>
+      )}
     </div>
   )
 }
@@ -122,40 +210,106 @@ function advanceIndex(text: string, cur: number, step: number): number {
 }
 
 /**
- * 打字機效果：訊息掛載時已存在的文字直接顯示；之後串流進來的文字每個 frame
- * 顯示幾個字元，落後越多顯示越快。
+ * 時間基準平滑打字機：掛載時已存在的歷史文字直接顯示；串流期間以單一連續
+ * `requestAnimationFrame` 迴圈依實際經過時間推進，在不同螢幕更新率下表現一致。
  */
 function useRevealedText(m: ChatMessage): { text: string; draining: boolean } {
   const [revealed, setRevealed] = useState(() => m.text.length)
-  const target = m.text.length
+  const targetRef = useRef(m.text)
+  const streamingRef = useRef(Boolean(m.streaming))
+  const floatPosRef = useRef(m.text.length)
+  const rafRef = useRef<number | null>(null)
+
+  targetRef.current = m.text
+  streamingRef.current = Boolean(m.streaming)
+
   useEffect(() => {
-    if (revealed >= target) return
-    const id = requestAnimationFrame(() => {
-      const backlog = target - revealed
-      const step = m.streaming ? Math.max(1, Math.min(18, Math.ceil(backlog / 8))) : Math.max(4, Math.ceil(backlog / 4))
-      setRevealed(advanceIndex(m.text, revealed, step))
-    })
-    return () => cancelAnimationFrame(id)
-  }, [revealed, target, m.streaming, m.text])
-  const shown = Math.min(revealed, target)
-  return { text: m.text.slice(0, shown), draining: shown < target }
+    const targetLen = m.text.length
+    if (floatPosRef.current > targetLen) {
+      floatPosRef.current = targetLen
+      setRevealed(targetLen)
+      return
+    }
+    if (floatPosRef.current >= targetLen) return
+    if (rafRef.current !== null) return
+
+    let lastTs = performance.now()
+    const tick = (now: number) => {
+      const target = targetRef.current
+      const len = target.length
+      if (floatPosRef.current >= len) {
+        rafRef.current = null
+        setRevealed(len)
+        return
+      }
+      const dt = Math.min(50, Math.max(1, now - lastTs))
+      lastTs = now
+      const backlog = len - floatPosRef.current
+      const charsPerSec = streamingRef.current
+        ? Math.max(55, backlog * 9.5)
+        : Math.max(160, backlog * 16)
+      floatPosRef.current = Math.min(len, floatPosRef.current + (charsPerSec * dt) / 1000)
+      const nextIdx = advanceIndex(target, Math.floor(floatPosRef.current), 0)
+      floatPosRef.current = Math.max(floatPosRef.current, nextIdx)
+      setRevealed(nextIdx)
+
+      if (nextIdx < len) {
+        rafRef.current = requestAnimationFrame(tick)
+      } else {
+        rafRef.current = null
+      }
+    }
+    rafRef.current = requestAnimationFrame(tick)
+  }, [m.text, m.streaming])
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+    }
+  }, [])
+
+  const shown = Math.min(revealed, m.text.length)
+  return { text: m.text.slice(0, shown), draining: shown < m.text.length }
 }
+
+const StableMarkdownBlock = memo(function StableMarkdownBlock({ src }: { src: string }) {
+  const html = useMemo(() => renderMarkdown(src, false), [src])
+  return <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: html }} />
+})
 
 function AssistantMessage({ m }: { m: ChatMessage }) {
   const { text, draining } = useRevealedText(m)
-  const showCursor = Boolean((m.streaming || draining) && text.length > 0)
-  const html = useMemo(() => {
-    if (!text) return ''
-    const body = renderMarkdown(text, Boolean(m.streaming || showCursor))
+  const isLive = Boolean(m.streaming || draining)
+  const showCursor = Boolean(isLive && text.length > 0)
+
+  const blocks = useMemo(() => {
+    if (!isLive || !text) return null
+    return splitMarkdownBlocks(text)
+  }, [isLive, text])
+
+  const finalHtml = useMemo(() => {
+    if (isLive || !text) return ''
+    return renderMarkdown(text, false)
+  }, [isLive, text])
+
+  const tailHtml = useMemo(() => {
+    if (!blocks || !blocks.tail) return ''
+    const body = renderMarkdown(blocks.tail, true)
     return showCursor ? injectStreamCursor(body) : body
-  }, [text, showCursor, m.streaming])
+  }, [blocks, showCursor])
+
+  const runningTool = m.tools?.find((x) => x.status === 'running')
+  const thinkingLines = m.thinking ? m.thinking.split('\n').length : 0
 
   return (
-    <div className="cli-assistant" data-mid={m.id}>
+    <div className={`cli-assistant${m.streaming ? ' is-live' : ''}`} data-mid={m.id}>
       <div className="slot-thought">
         {m.thinking && (
           <details className="cli-thought">
-            <summary>✻ Thought ({m.thinking.split('\n').length} lines, click to expand)</summary>
+            <summary>{t('思考過程（{0} 行，點擊展開）', thinkingLines)}</summary>
             <div className="thought-body">{m.thinking}</div>
           </details>
         )}
@@ -164,10 +318,19 @@ function AssistantMessage({ m }: { m: ChatMessage }) {
         <Tools tools={m.tools} streaming={Boolean(m.streaming)} />
       </div>
       <div className="slot-response">
-        {html && (
+        {text && (
           <div className="cli-response-row">
             <span className="r-bullet">●</span>
-            <div className="cli-response-body md-body" dangerouslySetInnerHTML={{ __html: html }} />
+            {isLive && blocks ? (
+              <div className="cli-response-body md-body">
+                {blocks.stable.map((blk, idx) => (
+                  <StableMarkdownBlock key={idx} src={blk} />
+                ))}
+                {tailHtml && <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: tailHtml }} />}
+              </div>
+            ) : (
+              <div className="cli-response-body md-body" dangerouslySetInnerHTML={{ __html: finalHtml }} />
+            )}
           </div>
         )}
       </div>
@@ -176,7 +339,13 @@ function AssistantMessage({ m }: { m: ChatMessage }) {
           !text && (
             <div className="streaming-indicator">
               <span className="pulse-dot"></span>
-              <span>Thinking…</span>
+              <span className="shimmer-text">
+                {runningTool
+                  ? t('正在執行 {0}…', runningTool.name)
+                  : thinkingLines > 0
+                    ? t('思考中（{0} 行）…', thinkingLines)
+                    : t('思考中…')}
+              </span>
             </div>
           )
         ) : (
@@ -206,7 +375,7 @@ function summarizeTools(tools: ToolCallItem[]): { text: string; errCount: number
   if (counts.edit) parts.push(t('編輯 {0} 個檔案', counts.edit))
   if (counts.cmd) parts.push(t('執行 {0} 次指令', counts.cmd))
   if (counts.other) parts.push(t('其他操作 {0} 次', counts.other))
-  return { text: parts.join('、') || t('執行 {0} 項操作', tools.length), errCount }
+  return { text: parts.join(t('、')) || t('執行 {0} 項操作', tools.length), errCount }
 }
 
 function ToolLine({ t }: { t: ToolCallItem }) {

@@ -1,24 +1,4 @@
 /* CLI 風格互動選單與停靠式浮動面板 */
-.cli-menu {
-  margin: 8px 0 4px 0;
-  padding: 10px 14px 8px;
-  border: 1px solid #3a3a3a;
-  border-radius: 8px;
-  background: #1c1c1c;
-  font-family: 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'Microsoft JhengHei', 'PingFang TC', monospace;
-  outline: none;
-}
-.cli-menu-title {
-  color: var(--active-accent);
-  font-weight: 600;
-  margin-bottom: 2px;
-}
-.cli-menu-sub {
-  color: var(--muted);
-  font-size: 0.92em;
-  margin-bottom: 8px;
-  white-space: pre-wrap;
-}
 .cli-menu-row {
   display: flex;
   align-items: baseline;
@@ -58,11 +38,6 @@
 }
 .cli-menu-row:not(.sel):hover {
   background: rgba(255, 255, 255, 0.04);
-}
-.cli-menu-foot {
-  margin-top: 8px;
-  color: #6f6f6f;
-  font-size: 0.85em;
 }
 .cli-menu-row.has-orch {
   flex-direction: column;

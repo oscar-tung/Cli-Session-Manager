@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { UpdateInfo, UpdateMethod } from '../shared/types'
 import { launchInSystemTerminal, shQuote } from './terminal'
+import { SAFE_VERSION } from './validate'
 import { t } from '../shared/i18n'
 
 const REPO = 'oscar-tung/Cli-Session-Manager'
@@ -64,8 +65,8 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
     if (!res.ok) return null
     const rel = (await res.json()) as { tag_name?: string; html_url?: string }
     const current = app.getVersion()
-    const latest = (rel.tag_name ?? '').replace(/^v/i, '')
-    if (!latest || !isNewer(latest, current)) return null
+    const latest = (rel.tag_name ?? '').replace(/^v/i, '').trim()
+    if (!latest || !SAFE_VERSION.test(latest) || !isNewer(latest, current)) return null
     lastFound = {
       current,
       latest,
@@ -155,7 +156,7 @@ function posixScript(method: UpdateMethod, latest: string): string {
 export async function runUpdate(): Promise<boolean> {
   const { method, command } = detectInstall()
   const latest = lastFound?.latest
-  if (!command || !latest) return false
+  if (!command || !latest || !SAFE_VERSION.test(latest)) return false
   const dir = await mkdtemp(join(tmpdir(), 'csm-update-'))
 
   if (process.platform === 'win32') {

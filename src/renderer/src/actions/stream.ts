@@ -2,6 +2,7 @@
 import { providerName } from '../../../shared/providers'
 import type { ChatMessage, StreamEvent } from '../../../shared/types'
 import { api } from '../lib/api'
+import { flushPendingStreamDeltas, queueStreamDelta } from '../lib/streamBuffer'
 import { findSession, getChat, getState, mutate, showToast } from '../store'
 import { showChat } from './chat'
 import { sendQueuedPrompt } from './send'
@@ -22,6 +23,18 @@ function notifyIfBackground(key: string, body: string): boolean {
 function onStreamEvent(ev: StreamEvent): void {
   const key = ev.key
   if (!getChat(key)) return
+
+  if (ev.type === 'text_delta') {
+    queueStreamDelta(key, 'text', ev.delta)
+    return
+  }
+  if (ev.type === 'thinking_delta') {
+    queueStreamDelta(key, 'thinking', ev.delta)
+    return
+  }
+
+  // 所有結構性事件（session、tool、replace_text、error、done、permission、mode_changed）前先同步 flush，維持嚴格事件順序。
+  flushPendingStreamDeltas(key)
 
   if (ev.type === 'permission_request') {
     const isBg = notifyIfBackground(key, t('需要確認權限：{0}', ev.request.toolName))
@@ -76,22 +89,25 @@ function onStreamEvent(ev: StreamEvent): void {
       case 'session': {
         if (ev.sessionId && !c.sessionId) {
           c.sessionId = ev.sessionId
+          c.forkFromSessionId = undefined
+          c.resumeSessionAt = undefined
           if (ev.sessionId !== c.key) s.alias[ev.sessionId] = c.key
-          if (c.cwd) void api.rememberCwd(c.provider, ev.sessionId, c.cwd)
+          if (c.customTitle || c.extraDirs.length > 0 || c.cwd) {
+            void api.updateMeta(c.provider, ev.sessionId, {
+              ...(c.cwd ? { cwd: c.cwd } : {}),
+              ...(c.customTitle ? { title: c.title } : {}),
+              ...(c.extraDirs.length ? { extraDirs: c.extraDirs } : {})
+            })
+            c.customTitle = false
+          }
         }
         if (ev.model && !last.model) last.model = ev.model
         const cap = s.capabilities[c.provider]
         if (ev.mode && !c.mode && cap?.modes.some((m) => m.id === ev.mode)) cap.defaultMode = ev.mode
         return
       }
-      case 'text_delta':
-        last.text += ev.delta
-        return
       case 'replace_text':
         if (!last.text || ev.text.length >= last.text.length) last.text = ev.text
-        return
-      case 'thinking_delta':
-        last.thinking = (last.thinking || '') + ev.delta
         return
       case 'tool_start': {
         if (!last.tools) last.tools = []
@@ -133,7 +149,7 @@ function onStreamEvent(ev: StreamEvent): void {
     }
     const c = getChat(key)
     if (c) void refresh(c.provider, true)
-    if (c?.queued) setTimeout(() => sendQueuedPrompt(key), 60)
+    if (c?.queued || c?.queuedImages.length) setTimeout(() => sendQueuedPrompt(key), 60)
   }
 }
 

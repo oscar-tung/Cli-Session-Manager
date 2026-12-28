@@ -1,7 +1,7 @@
 import { Marked } from 'marked'
 import { t } from '../../../shared/i18n'
 
-export function esc(s: string): string {
+function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 }
 
@@ -32,6 +32,51 @@ function balanceCodeFences(src: string): string {
     return `${src}\n\`\`\``
   }
   return src
+}
+
+/**
+ * 將 Markdown 依頂層空行切分為「已穩定區塊 (`stable`)」與「仍在串流的尾端區塊 (`tail`)」。
+ * 確保不會在 fenced code block（``` 或 ~~~）內部切斷。
+ */
+export function splitMarkdownBlocks(src: string): { stable: string[]; tail: string } {
+  if (!src) return { stable: [], tail: '' }
+  const lines = src.split('\n')
+  const blocks: string[] = []
+  let current: string[] = []
+  let fenceChar: string | null = null
+  let fenceLen = 0
+
+  for (const line of lines) {
+    const trimmed = line.trimStart()
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/)
+    if (fenceMatch) {
+      const marker = fenceMatch[1]
+      const rest = fenceMatch[2]
+      if (!fenceChar) {
+        fenceChar = marker[0]
+        fenceLen = marker.length
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && !rest.trim()) {
+        fenceChar = null
+        fenceLen = 0
+      }
+    }
+
+    if (!fenceChar && line.trim() === '' && current.length > 0) {
+      blocks.push(current.join('\n'))
+      current = []
+    } else if (current.length > 0 || line.trim() !== '') {
+      current.push(line)
+    }
+  }
+
+  if (current.length > 0) {
+    blocks.push(current.join('\n'))
+  }
+  if (blocks.length === 0) return { stable: [], tail: '' }
+  return {
+    stable: blocks.slice(0, -1),
+    tail: blocks[blocks.length - 1]
+  }
 }
 
 export function renderMarkdown(src: string, streaming = false): string {

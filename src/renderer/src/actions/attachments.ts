@@ -1,5 +1,8 @@
 /** 輸入框的圖片附件：貼上或拖放圖片時加入，送出時隨訊息帶走。 */
-import { showToast, updateChat } from '../store'
+import { api } from '../lib/api'
+import { composerElement } from '../lib/composer'
+import { quotePath } from '../lib/util'
+import { getState, selectActiveChat, setDraft, showToast, updateChat } from '../store'
 import { t } from '../../../shared/i18n'
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
@@ -48,5 +51,23 @@ export async function addImageFiles(key: string, files: File[]): Promise<number>
 export function removeAttachment(key: string, index: number): void {
   updateChat(key, (c) => {
     c.attachments.splice(index, 1)
+  })
+}
+
+/** 在輸入框游標處插入拖放檔案的路徑（需要時加上引號）。 */
+export function insertDroppedPaths(files: File[]): void {
+  const c = selectActiveChat(getState())
+  if (!c) return
+  const paths = files.map((f) => api.getPathForFile(f)).filter(Boolean).map(quotePath)
+  if (!paths.length) return
+  const inserted = paths.join(' ') + ' '
+  const el = composerElement()
+  const start = el?.selectionStart ?? c.draft.length
+  const end = el?.selectionEnd ?? c.draft.length
+  setDraft(c.key, c.draft.slice(0, start) + inserted + c.draft.slice(end))
+  const caret = start + inserted.length
+  requestAnimationFrame(() => {
+    el?.focus()
+    el?.setSelectionRange(caret, caret)
   })
 }

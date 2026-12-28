@@ -6,7 +6,7 @@
  */
 import { app } from 'electron'
 import { readFileSync, promises as fs } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { ProviderId, SlashSkill } from '../shared/types'
 
 type Cache = Partial<Record<ProviderId, SlashSkill[]>>
@@ -33,7 +33,11 @@ export function setNativeCommands(provider: ProviderId, list: SlashSkill[]): voi
   const c = load()
   if (JSON.stringify(c[provider]) === JSON.stringify(list)) return
   c[provider] = list
-  void fs.writeFile(file(), JSON.stringify(c, null, 2)).catch(() => {})
+  const target = file()
+  void fs
+    .mkdir(dirname(target), { recursive: true })
+    .then(() => fs.writeFile(target, JSON.stringify(c, null, 2)))
+    .catch(() => {})
 }
 
 /** Claude init：`slash_commands` 扣掉只能在終端機用的指令。 */

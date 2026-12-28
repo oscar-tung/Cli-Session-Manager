@@ -6,9 +6,13 @@ import type {
   CliSettingItem,
   ChatMessage,
   CliStatus,
+  CodexImportCandidate,
+  ExperimentalFeatureItem,
   McpServerInfo,
+  MemoryFileEntry,
   OrchestratorSelection,
   PermissionRequestPayload,
+  PermissionRuleEntry,
   PickerChoice,
   PickerKind,
   PluginInfo,
@@ -28,7 +32,11 @@ export interface ChatViewState {
   provider: ProviderId
   sessionId?: string
   newSessionId?: string
+  forkFromSessionId?: string
+  resumeSessionAt?: string
+  customTitle?: boolean
   cwd?: string
+  extraDirs: string[]
   title: string
   messages: ChatMessage[]
   loaded: boolean
@@ -82,10 +90,18 @@ export interface DrawerAction {
   primary?: boolean
 }
 
+export interface DrawerGroup {
+  title: string
+  subtitle?: string
+  items: Array<{ label: string; detail?: string; filePath?: string }>
+}
+
 /** 資訊面板顯示的內容。 */
 export type DrawerBody =
   | { type: 'pre'; text: string }
   | { type: 'note'; text: string }
+  | { type: 'markdown'; text: string; prompt?: string }
+  | { type: 'groups'; groups: DrawerGroup[]; emptyText?: string }
   | { type: 'kv'; rows: [string, string][]; raw?: string }
   | { type: 'usage'; info: UsageInfo; userTurns: number; toolCalls: number }
   | { type: 'settings'; provider: ProviderId; items: CliSettingItem[]; saving?: string }
@@ -118,6 +134,16 @@ export interface DrawerState {
   body?: DrawerBody
   copyText?: string
   configPath?: string
+  toggleKey?: string
+  toggleMode?: 'setting' | 'claude-sandbox' | 'claude-fast' | 'codex-fast'
+  messageAction?: 'claude-rewind' | 'opencode-undo'
+  permRules?: PermissionRuleEntry[]
+  memoryFiles?: MemoryFileEntry[]
+  expFeatures?: ExperimentalFeatureItem[]
+  importDigest?: string
+  importSource?: string
+  codexImportItems?: CodexImportCandidate[]
+  feedbackPrompt?: string
   actions?: DrawerAction[]
   loading?: boolean
   openedAt?: number
@@ -309,6 +335,12 @@ export function showToast(text: string, error = false): void {
   })
 }
 
+export function clearToast(id: number): void {
+  mutate((s) => {
+    if (s.toast?.id === id) s.toast = null
+  })
+}
+
 export function setChatFontSize(next: number): void {
   const size = clampFont(next)
   if (size === getState().chatFontSize) return
@@ -341,9 +373,4 @@ export function setDraft(key: string, text: string): void {
     c.draft = text
     s.slashHidden = false
   })
-}
-
-/** 持久化每個 provider 的輸入框選項（model / effort），讓新對話沿用。 */
-export function rememberOption(kind: 'model' | 'effort', p: ProviderId, value: string): void {
-  localStorage.setItem(`opt:${kind}:${p}`, value)
 }

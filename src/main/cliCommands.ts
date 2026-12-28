@@ -1,12 +1,13 @@
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
+import { basename, join } from 'node:path'
 import { PROVIDERS } from '../shared/providers'
-import type { CliConfigInfo, McpRunResult, PluginInfo, ProviderId, UsageInfo, UsageQuotaRow } from '../shared/types'
+import type { CliConfigInfo, McpRunResult, OutputStyleOption, PluginInfo, ProviderId, UsageInfo, UsageQuotaRow } from '../shared/types'
 import { execCliCapture } from './cliExec'
-import { userConfigFile } from './cliPaths'
-import { CodexAppClient } from './codexAppClient'
-import { withTimeout } from './procUtil'
+import { claudeDir, userConfigFile } from './cliPaths'
+import { withCodexClient } from './codexAppClient'
 import { parseClaudeUsage, runClaudeLocalCommand } from './claudeLocal'
 import { codexQuotaRows } from './rateLimits'
+import { hasControlChars } from './validate'
 import { locale, t } from '../shared/i18n'
 
 const ALLOWED_SUBCOMMANDS: Record<ProviderId, Set<string>> = {
@@ -23,7 +24,7 @@ export async function runCliSubcommand(
   timeoutMs = 45000
 ): Promise<McpRunResult> {
   const sub = args[0]
-  if (!sub || !ALLOWED_SUBCOMMANDS[provider].has(sub)) {
+  if (!sub || !ALLOWED_SUBCOMMANDS[provider].has(sub) || args.some(hasControlChars)) {
     return { code: 1, output: t('不支援的子指令：{0}', sub || t('(空)')) }
   }
   return execCliCapture(provider, args, cwd, timeoutMs)
@@ -140,15 +141,12 @@ export async function getCliUsage(provider: ProviderId): Promise<UsageInfo> {
   }
 
   // Codex：向 app-server 查詢帳號額度
-  const client = new CodexAppClient()
   try {
-    const res = await withTimeout(client.readRateLimits(), 20000)
+    const res = await withCodexClient((c) => c.readRateLimits(), 20000)
     const quotas = codexQuotaRows(res)
     return { provider, quotas: quotas.length ? quotas : undefined, raw: quotas.length ? '' : t('無額度資料') }
   } catch (e) {
     return { provider, raw: t('無法取得額度：{0}', (e as Error).message) }
-  } finally {
-    client.shutdown()
   }
 }
 
@@ -194,8 +192,8 @@ export async function readCliConfig(provider: ProviderId): Promise<CliConfigInfo
     const redacted = raw
       .split(/\r?\n/)
       .map((line) => {
-        if (/(?:token|secret|api[_-]?key|password)\s*[:=]/i.test(line)) {
-          return line.replace(/([:=]\s*["']?)[^"',}\s]+(["']?)/i, '$1***REDACTED***$2')
+        if (/(?:token|secret|api[_-]?key|password)["']?\s*[:=]/i.test(line)) {
+          return line.replace(/([:=]\s*["']?)[^"',}\r\n]+(["']?)/i, '$1***REDACTED***$2')
         }
         return line
       })
@@ -204,4 +202,68 @@ export async function readCliConfig(provider: ProviderId): Promise<CliConfigInfo
   } catch {
     return { path, exists: false, content: '' }
   }
+}
+
+export async function listClaudeOutputStyles(
+  cwd?: string
+): Promise<{ current?: string; styles: OutputStyleOption[] }> {
+  const styles: OutputStyleOption[] = [
+    { id: 'default', name: 'default', description: t('預設回覆風格'), source: 'builtin' },
+    { id: 'Explanatory', name: 'Explanatory', description: t('在實作時額外說明架構與選擇原因'), source: 'builtin' },
+    { id: 'Learning', name: 'Learning', description: t('引導式學習模式，邊實作邊解釋關鍵決策'), source: 'builtin' }
+  ]
+  const seen = new Set(styles.map((s) => s.id.toLowerCase()))
+
+  let current: string | undefined
+  const settingsPaths: string[] = []
+  if (cwd && existsSync(cwd)) {
+    settingsPaths.push(join(cwd, '.claude', 'settings.local.json'), join(cwd, '.claude', 'settings.json'))
+  }
+  settingsPaths.push(join(claudeDir(), 'settings.json'))
+  for (const p of settingsPaths) {
+    try {
+      const raw = JSON.parse(await fs.readFile(p, 'utf8'))
+      if (!current && typeof raw?.outputStyle === 'string' && raw.outputStyle.trim()) {
+        current = raw.outputStyle.trim()
+      }
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  const dirs: { dir: string; source: 'project' | 'user' }[] = []
+  if (cwd && existsSync(cwd)) dirs.push({ dir: join(cwd, '.claude', 'output-styles'), source: 'project' })
+  dirs.push({ dir: join(claudeDir(), 'output-styles'), source: 'user' })
+
+  for (const { dir, source } of dirs) {
+    let entries
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of entries) {
+      if (!e.isFile() || !e.name.endsWith('.md') || e.name.startsWith('.')) continue
+      const fallbackId = basename(e.name, '.md')
+      let id = fallbackId
+      let description: string | undefined
+      try {
+        const text = await fs.readFile(join(dir, e.name), 'utf8')
+        const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+        if (fm) {
+          const nm = fm[1].match(/^name:\s*(.+)$/m)
+          if (nm?.[1]?.trim()) id = nm[1].trim().replace(/^['"]|['"]$/g, '')
+          const dm = fm[1].match(/^description:\s*(.+)$/m)
+          if (dm?.[1]?.trim()) description = dm[1].trim().replace(/^['"]|['"]$/g, '')
+        }
+      } catch {
+        /* 忽略 */
+      }
+      if (seen.has(id.toLowerCase())) continue
+      seen.add(id.toLowerCase())
+      styles.push({ id, name: id, description, source })
+    }
+  }
+
+  return { current, styles }
 }

@@ -1,27 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { providerName } from '../../../shared/providers'
-import { isImmediateCommand } from '../../../shared/slashCommands'
-import { cycleChatMode, replyPermission, restoreQueuedToComposer, setChatOption, stopChat } from '../actions/chat'
+import { replyPermission, setChatOption, stopChat } from '../actions/chat'
 import { openModeDrawer, openOrchDrawer } from '../actions/drawer'
-import { handleDrawerKeydown } from '../actions/drawerInput'
-import { handlePermissionShortcut } from '../actions/keys'
 import { addImageFiles, removeAttachment } from '../actions/attachments'
-import { applyMention, closeMention, moveMention, updateMention } from '../actions/mention'
-import { applySlashCandidate, sendCurrentPrompt, visibleSlashItems } from '../actions/send'
+import { applyMention, closeMention, updateMention } from '../actions/mention'
+import { applySlashCandidate, handleComposerKeydown, sendCurrentPrompt, visibleSlashItems } from '../actions/send'
 import { registerComposer } from '../lib/composer'
 import { findCurrentModelOption, formatOrchSummary, modeKind, resolveOrchSelection } from '../lib/util'
 import {
+  clearToast,
   closeDrawer,
   currentMode,
   getState,
-  hideSlashMenu,
   isInstalled,
   isOrchestratorActive,
-  mutate,
   selectActiveChat,
   setDraft,
-  useStore,
-  type ChatViewState
+  useStore
 } from '../store'
 import { Drawer } from './Drawer'
 import { t } from '../../../shared/i18n'
@@ -45,14 +40,8 @@ function Toast() {
   const toast = useStore((s) => s.toast)
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(
-      () =>
-        mutate((s) => {
-          if (s.toast?.id === toast.id) s.toast = null
-        }),
-      2800
-    )
-    return () => clearTimeout(t)
+    const timer = setTimeout(() => clearToast(toast.id), 2800)
+    return () => clearTimeout(timer)
   }, [toast])
   return (
     <div id="cli-toast" className={`cli-toast${toast?.error ? ' err' : ''}`} hidden={!toast}>
@@ -63,12 +52,17 @@ function Toast() {
 
 /** 只在相依的資料改變時才重新計算 slash 候選項。 */
 function useSlashItems() {
-  const c = useStore(selectActiveChat)
+  const draft = useStore((s) => selectActiveChat(s)?.draft)
+  const skills = useStore((s) => selectActiveChat(s)?.skills)
+  const model = useStore((s) => selectActiveChat(s)?.model)
+  const mode = useStore((s) => selectActiveChat(s)?.mode)
+  const effort = useStore((s) => selectActiveChat(s)?.effort)
+  const provider = useStore((s) => selectActiveChat(s)?.provider)
   const hidden = useStore((s) => s.slashHidden)
-  const cap = useStore((s) => (c ? s.capabilities[c.provider] : undefined))
+  const cap = useStore((s) => (provider ? s.capabilities[provider] : undefined))
   return useMemo(
     () => visibleSlashItems(getState()),
-    [c?.draft, c?.skills, c?.model, c?.mode, c?.effort, hidden, cap]
+    [draft, skills, model, mode, effort, hidden, cap]
   )
 }
 
@@ -138,9 +132,9 @@ function MentionMenu() {
 }
 
 function PermissionCard() {
-  const c = useStore(selectActiveChat)
-  const req = c?.pendingPerm
-  if (!c || !req) return <div id="perm-card" className="perm-card" hidden />
+  const key = useStore((s) => selectActiveChat(s)?.key)
+  const req = useStore((s) => selectActiveChat(s)?.pendingPerm)
+  if (!key || !req) return <div id="perm-card" className="perm-card" hidden />
   const hasAlways = req.options.some((o) => o.kind === 'allow_always')
   return (
     <div id="perm-card" className="perm-card">
@@ -155,7 +149,7 @@ function PermissionCard() {
             key={opt.optionId}
             type="button"
             className={`perm-btn ${opt.kind === 'allow_once' ? 'allow' : opt.kind === 'allow_always' ? 'always' : 'deny'}`}
-            onClick={() => replyPermission(c.key, opt.optionId)}
+            onClick={() => replyPermission(key, opt.optionId)}
           >
             {opt.name}
           </button>
@@ -174,12 +168,18 @@ function PermissionCard() {
  */
 function QueueBar() {
   const queued = useStore((s) => selectActiveChat(s)?.queued ?? '')
+  const imgCount = useStore((s) => selectActiveChat(s)?.queuedImages.length ?? 0)
+  const hasQueue = Boolean(queued || imgCount > 0)
+  const summary =
+    queued && imgCount > 0
+      ? t('{0}（+{1} 張圖片）', queued, imgCount)
+      : queued || t('{0} 張圖片', imgCount)
   return (
-    <div id="queue-bar" className="queue-bar" hidden={!queued}>
-      {queued && (
+    <div id="queue-bar" className="queue-bar" hidden={!hasQueue}>
+      {hasQueue && (
         <>
           <span className="queue-label">{t('已排隊')}</span>
-          <span className="queue-text">{queued}</span>
+          <span className="queue-text">{summary}</span>
           <span className="queue-tip">{t('↑ 編輯 · Esc 中斷')}</span>
         </>
       )}
@@ -189,8 +189,12 @@ function QueueBar() {
 
 // ---------------------------------------------------------------- 輸入卡片
 function ComposerCard() {
-  const c = useStore(selectActiveChat)
-  const installed = useStore((s) => (c ? isInstalled(s, c.provider) : false))
+  const key = useStore((s) => selectActiveChat(s)?.key)
+  const provider = useStore((s) => selectActiveChat(s)?.provider)
+  const draft = useStore((s) => selectActiveChat(s)?.draft ?? '')
+  const running = useStore((s) => selectActiveChat(s)?.running ?? false)
+  const attachments = useStore((s) => selectActiveChat(s)?.attachments)
+  const installed = useStore((s) => (provider ? isInstalled(s, provider) : false))
   const slashItems = useSlashItems()
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -206,118 +210,19 @@ function ComposerCard() {
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${Math.max(44, Math.min(220, el.scrollHeight))}px`
-  }, [c?.draft, fontSize])
+  }, [draft, fontSize])
 
-  if (!c) return null
-  const key = c.key
+  if (!key || !provider) return null
 
   const onKeyDown = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const native = ev.nativeEvent
-    if (native.isComposing || native.keyCode === 229) return
-    const consume = () => {
-      ev.preventDefault()
-      ev.stopPropagation()
-    }
-
-    if (handlePermissionShortcut(native) || handleDrawerKeydown(native)) {
-      ev.stopPropagation()
-      return
-    }
-
-    const mention = getState().mention
-    if (mention?.key === key && mention.items.length > 0) {
-      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-        consume()
-        moveMention(ev.key === 'ArrowDown' ? 1 : -1)
-        return
-      }
-      if ((ev.key === 'Enter' && !ev.shiftKey) || (ev.key === 'Tab' && !ev.shiftKey)) {
-        consume()
-        applyMention(mention.items[mention.index])
-        return
-      }
-      if (ev.key === 'Escape') {
-        consume()
-        closeMention()
-        return
-      }
-    }
-
-    if (slashItems.length > 0) {
-      const { slashIndex } = getState()
-      const n = slashItems.length
-      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-        ev.preventDefault()
-        const next = (slashIndex + (ev.key === 'ArrowDown' ? 1 : -1) + n) % n
-        mutate((s) => {
-          s.slashIndex = next
-        })
-        return
-      }
-      if (ev.key === 'Tab' && ev.shiftKey) {
-        consume()
-        cycleChatMode(key)
-        return
-      }
-      const cand = slashItems[Math.min(slashIndex, n - 1)]
-      if (ev.key === 'Tab') {
-        ev.preventDefault()
-        // 需要參數的指令：補完名稱並保持選單開啟以輸入參數。
-        if (/^\/(model|mode|effort|mcp|plugins|plugin|rename|plan)$/i.test(cand.insert)) {
-          setDraft(key, `${cand.insert} `)
-        } else {
-          applySlashCandidate(cand)
-        }
-        return
-      }
-      if (ev.key === 'Enter' && !ev.shiftKey) {
-        consume()
-        const raw = c.draft.trim().replace(/^／/, '/')
-        if (/^\/[A-Za-z0-9_:-]+$/.test(raw)) {
-          const exact = slashItems.find((it) => it.name.toLowerCase() === raw.toLowerCase())
-          if (exact?.submitDirectly || isImmediateCommand(raw.slice(1))) {
-            void sendCurrentPrompt(raw)
-            return
-          }
-        }
-        applySlashCandidate(cand)
-        return
-      }
-      if (ev.key === 'Escape') {
-        ev.preventDefault()
-        hideSlashMenu()
-        return
-      }
-    }
-
-    // CLI 風格排隊：輸入框為空時按 ↑ 把排隊文字拉回來編輯。
-    if (ev.key === 'ArrowUp' && c.queued && !c.draft) {
-      ev.preventDefault()
-      restoreQueuedToComposer(key)
-      return
-    }
-    // Esc 中斷進行中的回覆；排隊內容退回輸入框。
-    if (ev.key === 'Escape' && c.running && !getState().drawer) {
-      consume()
-      void stopChat(key)
-      return
-    }
-    if (ev.key === 'Tab' && ev.shiftKey) {
-      consume()
-      cycleChatMode(key)
-      return
-    }
-    if (ev.key === 'Enter' && !ev.shiftKey) {
-      consume()
-      void sendCurrentPrompt()
-    }
+    handleComposerKeydown(ev, key, slashItems)
   }
 
   const placeholder = installed
-    ? c.running
+    ? running
       ? t('AI 回覆中… 輸入的訊息會排隊，回覆結束後一起送出（↑ 取回編輯 · Esc 中斷）')
       : t('輸入訊息；/ 執行指令與 Skill、@ 提及檔案、可貼上圖片…')
-    : t('尚未安裝 {0}，目前僅供瀏覽歷史紀錄', providerName(c.provider))
+    : t('尚未安裝 {0}，目前僅供瀏覽歷史紀錄', providerName(provider))
 
   return (
     <div
@@ -330,14 +235,14 @@ function ComposerCard() {
         inputRef.current?.focus()
       }}
     >
-      <AttachmentStrip c={c} />
+      <AttachmentStrip chatKey={key} attachments={attachments ?? []} />
       <textarea
         id="composer-input"
         ref={inputRef}
         rows={2}
         disabled={!installed}
         placeholder={placeholder}
-        value={c.draft}
+        value={draft}
         onChange={(ev) => {
           setDraft(key, ev.target.value)
           updateMention(key, ev.target.value, ev.target.selectionStart ?? ev.target.value.length)
@@ -355,20 +260,20 @@ function ComposerCard() {
       />
       <div className="composer-footer">
         <div className="composer-selects">
-          <ComposerOptions c={c} />
+          <ComposerOptions />
         </div>
         <div className="composer-btns">
-          <button id="btn-stop" className="btn stop-btn" hidden={!c.running} title={t('停止生成 (Esc)')} onClick={() => void stopChat(key)}>
+          <button id="btn-stop" className="btn stop-btn" hidden={!running} title={t('停止生成 (Esc)')} onClick={() => void stopChat(key)}>
             {t('■ 停止')}
           </button>
           <button
             id="btn-send"
             className="btn primary send-btn"
             disabled={!installed}
-            title={c.running ? t('排隊：目前回覆結束後一起送出 (Enter)') : t('送出 (Enter)')}
+            title={running ? t('排隊：目前回覆結束後一起送出 (Enter)') : t('送出 (Enter)')}
             onClick={() => void sendCurrentPrompt()}
           >
-            {c.running ? t('排隊 ↵') : t('送出 ↵')}
+            {running ? t('排隊 ↵') : t('送出 ↵')}
           </button>
         </div>
       </div>
@@ -377,14 +282,14 @@ function ComposerCard() {
 }
 
 /** 輸入框上方的圖片縮圖，點 × 移除。 */
-function AttachmentStrip({ c }: { c: ChatViewState }) {
-  if (c.attachments.length === 0) return null
+function AttachmentStrip({ chatKey, attachments }: { chatKey: string; attachments: string[] }) {
+  if (attachments.length === 0) return null
   return (
     <div id="attachments" className="attachments">
-      {c.attachments.map((url, idx) => (
+      {attachments.map((url, idx) => (
         <div key={idx} className="attach-thumb">
           <img src={url} alt={t('圖片 {0}', idx + 1)} />
-          <button type="button" className="attach-x" title={t('移除圖片')} onClick={() => removeAttachment(c.key, idx)}>
+          <button type="button" className="attach-x" title={t('移除圖片')} onClick={() => removeAttachment(chatKey, idx)}>
             ×
           </button>
         </div>
@@ -394,11 +299,13 @@ function AttachmentStrip({ c }: { c: ChatViewState }) {
 }
 
 /** Model / effort 下拉選單、Orchestrator 標籤（agy）與模式標籤。 */
-function ComposerOptions({ c }: { c: ChatViewState }) {
-  const cap = useStore((s) => s.capabilities[c.provider])
-  const orch = useStore((s) => isOrchestratorActive(s, c))
-  const mode = useStore((s) => currentMode(s, c))
+function ComposerOptions() {
+  const c = useStore(selectActiveChat)
+  const cap = useStore((s) => (c ? s.capabilities[c.provider] : undefined))
+  const orch = useStore((s) => (c ? isOrchestratorActive(s, c) : false))
+  const mode = useStore((s) => (c ? currentMode(s, c) : ''))
   const drawerId = useStore((s) => s.drawer?.id)
+  if (!c) return null
   const models = cap?.models ?? []
   const hasCustomModel = Boolean(c.model) && !models.some((m) => m.id === c.model)
 

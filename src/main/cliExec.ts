@@ -5,9 +5,8 @@ import type { McpRunResult, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
 import { killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
+import { stripAnsi } from './validate'
 import { t } from '../shared/i18n'
-
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
 
 /** 執行官方 CLI 執行檔並擷取 stdout/stderr（不經 shell、不開主控台視窗）。 */
 export async function execCliCapture(
@@ -34,7 +33,7 @@ export async function execCliCapture(
       if (done) return
       done = true
       clearTimeout(timer)
-      resolve({ code, output: out.replace(ANSI, '').replace(/\r/g, '').trim() })
+      resolve({ code, output: stripAnsi(out).replace(/\r/g, '').trim() })
     }
     const timer = setTimeout(() => {
       void killTree(child)

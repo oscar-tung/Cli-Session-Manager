@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { addImageFiles, isImageFile } from '../actions/attachments'
-import { api } from '../lib/api'
-import { composerElement } from '../lib/composer'
-import { quotePath } from '../lib/util'
-import { closeDrawer, getState, isInstalled, selectActiveChat, setDraft, useStore } from '../store'
+import { addImageFiles, insertDroppedPaths, isImageFile } from '../actions/attachments'
+import { closeDrawer, getState, isInstalled, selectActiveChat, useStore } from '../store'
 import { ComposerArea } from './Composer'
 import { Header } from './Header'
 import { MessageList } from './Messages'
@@ -74,24 +71,6 @@ function ChatPane() {
       </div>
     </section>
   )
-}
-
-/** 在輸入框游標處插入拖放檔案的路徑（需要時加上引號）。 */
-function insertDroppedPaths(files: File[]): void {
-  const c = selectActiveChat(getState())
-  if (!c) return
-  const paths = files.map((f) => api.getPathForFile(f)).filter(Boolean).map(quotePath)
-  if (!paths.length) return
-  const inserted = paths.join(' ') + ' '
-  const el = composerElement()
-  const start = el?.selectionStart ?? c.draft.length
-  const end = el?.selectionEnd ?? c.draft.length
-  setDraft(c.key, c.draft.slice(0, start) + inserted + c.draft.slice(end))
-  const caret = start + inserted.length
-  requestAnimationFrame(() => {
-    el?.focus()
-    el?.setSelectionRange(caret, caret)
-  })
 }
 
 /** 點擊面板（以及切換面板的控制項）以外的任何地方都會關閉面板。 */

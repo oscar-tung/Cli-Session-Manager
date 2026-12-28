@@ -1,12 +1,22 @@
 import { ChildProcess, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import type { ModelOption, PermissionOption, SendPromptOptions, StreamEvent } from '../shared/types'
+import type {
+  CodexAppItem,
+  CodexImportCandidate,
+  ExperimentalFeatureItem,
+  HookGroupEntry,
+  ModelOption,
+  PermissionOption,
+  SendPromptOptions,
+  StreamEvent
+} from '../shared/types'
 import pkg from '../../package.json'
 import { saveImagesToTemp } from './attachments'
 import { resolveCliBinary } from './cliDetect'
-import { killTree } from './procUtil'
+import { killTree, withTimeout } from './procUtil'
 import { getShellEnv } from './shellEnv'
+import { oneLine, SAFE_ID, SAFE_TOKEN } from './validate'
 
 /** Codex 的 /init：請 Codex 為專案建立 AGENTS.md。 */
 const INIT_PROMPT =
@@ -34,6 +44,7 @@ interface ActiveTurn {
   threadId: string
   turnId?: string
   stopped?: boolean
+  finished?: boolean
   /** 本輪是否已送出過文字，用來在多段 agentMessage 之間補空行。 */
   wroteText: boolean
   lastTextItem?: string
@@ -58,9 +69,6 @@ function sandboxPolicy(sandbox: string): Record<string, unknown> {
   return { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
 }
 
-const SAFE_ID = /^[0-9A-Za-z_-]+$/
-const SAFE_TOKEN = /^[0-9A-Za-z._:-]+$/
-
 export class CodexAppClient {
   private proc: ChildProcess | null = null
   private initPromise: Promise<void> | null = null
@@ -72,11 +80,30 @@ export class CodexAppClient {
   private keyThreads = new Map<string, string>()
   /** threadId -> key */
   private threadToKey = new Map<string, string>()
+  /** key -> 目前 thread 已知的工作目錄 */
+  private keyCwds = new Map<string, string>()
+  /** key -> 該 thread 初始預設值 */
+  private keyDefaults = new Map<string, { model?: string; effort?: string; approvalPolicy?: string; sandbox?: string }>()
+  /** key -> 該 thread 是否曾經覆寫過選項 */
+  private keyOverridden = new Map<string, { mode?: boolean; model?: boolean; effort?: boolean }>()
   private active = new Map<string, ActiveTurn>()
   /** requestId（給 UI 的）-> 待回覆的 server request */
   private pendingPerms = new Map<string, PendingPermission>()
   /** fileChange item 的檔案清單，權限卡片用來顯示要改哪些檔案。 */
   private fileChanges = new Map<string, string[]>()
+  /** app-server 發出的工作階段警告訊息。 */
+  private warnings: Array<{ threadId?: string; message: string; at: number }> = []
+  /** 旁支提問（/side、/btw）的暫存收集器，不觸發主對話 StreamEvent。 */
+  private sideCollectors = new Map<
+    string,
+    {
+      text: string
+      lastItem?: string
+      streamedItems: Set<string>
+      resolve: (text: string) => void
+      reject: (err: Error) => void
+    }
+  >()
 
   constructor(private emit: (ev: StreamEvent) => void = () => {}) {}
 
@@ -105,6 +132,7 @@ export class CodexAppClient {
     })
     this.proc = child
     this.buffer = ''
+    child.stdin?.on('error', () => {})
 
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {
@@ -121,11 +149,19 @@ export class CodexAppClient {
     child.on('error', (err) => this.handleProcessExit(child, err))
     child.on('close', (code) => this.handleProcessExit(child, new Error(t('codex app-server 已結束（code {0}）', code ?? 1))))
 
-    await this.request('initialize', {
-      clientInfo: { name: pkg.name || 'cli-session-manager', title: 'CLI Session Manager', version: pkg.version },
-      capabilities: null
-    })
-    this.notify('initialized')
+    try {
+      await this.request('initialize', {
+        clientInfo: { name: pkg.name || 'cli-session-manager', title: 'CLI Session Manager', version: pkg.version },
+        capabilities: null
+      })
+      this.notify('initialized')
+    } catch (err) {
+      if (this.proc === child) {
+        this.proc = null
+        void killTree(child)
+      }
+      throw err
+    }
   }
 
   private handleProcessExit(child: ChildProcess, err: Error): void {
@@ -145,6 +181,12 @@ export class CodexAppClient {
     this.active.clear()
     this.keyThreads.clear()
     this.threadToKey.clear()
+    this.keyCwds.clear()
+    this.keyDefaults.clear()
+    this.keyOverridden.clear()
+    this.fileChanges.clear()
+    for (const [, sc] of this.sideCollectors) sc.reject(err)
+    this.sideCollectors.clear()
   }
 
   private sendRaw(payload: unknown): void {
@@ -213,7 +255,38 @@ export class CodexAppClient {
 
   // ---------------------------------------------------------------- server 發起的請求（權限）
   private handleServerRequest(rpcId: string | number, method: string, params: any): void {
-    const key = this.threadToKey.get(String(params.threadId || ''))
+    const threadId = String(params.threadId || '')
+    const side = this.sideCollectors.get(threadId)
+    if (side) {
+      if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
+        const itemId = String(params.itemId || '')
+        if (side.lastItem && side.lastItem !== itemId && side.text) side.text += '\n\n'
+        side.lastItem = itemId
+        side.text += params.delta
+        side.streamedItems.add(itemId)
+      } else if (method === 'item/completed' && params.item?.type === 'agentMessage') {
+        const itemId = String(params.item.id || '')
+        if (!side.streamedItems.has(itemId) && typeof params.item.text === 'string' && params.item.text) {
+          if (side.lastItem && side.lastItem !== itemId && side.text) side.text += '\n\n'
+          side.lastItem = itemId
+          side.text += params.item.text
+        }
+      } else if (method === 'error' && !params.willRetry) {
+        this.sideCollectors.delete(threadId)
+        side.reject(new Error(String(params.error?.message || t('執行發生錯誤'))))
+      } else if (method === 'turn/completed') {
+        this.sideCollectors.delete(threadId)
+        const tInfo = params.turn ?? {}
+        if (tInfo.status === 'failed' && tInfo.error?.message && !side.text) {
+          side.reject(new Error(String(tInfo.error.message)))
+        } else {
+          side.resolve(side.text)
+        }
+      }
+      return
+    }
+
+    const key = this.threadToKey.get(threadId)
     const isCommand = method === 'item/commandExecution/requestApproval'
     const isFile = method === 'item/fileChange/requestApproval'
     if (!key || (!isCommand && !isFile)) {
@@ -269,6 +342,14 @@ export class CodexAppClient {
 
   // ---------------------------------------------------------------- 通知
   private handleNotification(method: string, params: any): void {
+    if (method === 'configWarning' || method === 'windows/worldWritableWarning') {
+      const msg = String(params.summary || params.message || params.details || method).trim()
+      if (msg) {
+        this.warnings.unshift({ message: msg, at: Date.now() })
+        if (this.warnings.length > 50) this.warnings.pop()
+      }
+      return
+    }
     if (method === 'serverRequest/resolved') {
       const reqId = `codex-${params.requestId}`
       const entry = this.pendingPerms.get(reqId)
@@ -279,7 +360,38 @@ export class CodexAppClient {
       return
     }
 
-    const key = this.threadToKey.get(String(params.threadId || ''))
+    const threadId = String(params.threadId || '')
+    const side = this.sideCollectors.get(threadId)
+    if (side) {
+      if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
+        const itemId = String(params.itemId || '')
+        if (side.lastItem && side.lastItem !== itemId && side.text) side.text += '\n\n'
+        side.lastItem = itemId
+        side.text += params.delta
+        side.streamedItems.add(itemId)
+      } else if (method === 'item/completed' && params.item?.type === 'agentMessage') {
+        const itemId = String(params.item.id || '')
+        if (!side.streamedItems.has(itemId) && typeof params.item.text === 'string' && params.item.text) {
+          if (side.lastItem && side.lastItem !== itemId && side.text) side.text += '\n\n'
+          side.lastItem = itemId
+          side.text += params.item.text
+        }
+      } else if (method === 'error' && !params.willRetry) {
+        this.sideCollectors.delete(threadId)
+        side.reject(new Error(String(params.error?.message || t('執行發生錯誤'))))
+      } else if (method === 'turn/completed') {
+        this.sideCollectors.delete(threadId)
+        const tInfo = params.turn ?? {}
+        if (tInfo.status === 'failed' && tInfo.error?.message && !side.text) {
+          side.reject(new Error(String(tInfo.error.message)))
+        } else {
+          side.resolve(side.text)
+        }
+      }
+      return
+    }
+
+    const key = this.threadToKey.get(threadId)
     if (!key) return
     const turn = this.active.get(key)
 
@@ -415,10 +527,46 @@ export class CodexAppClient {
       if (!threadId) throw new Error(t('無法建立 Codex thread'))
       this.keyThreads.set(key, threadId)
       this.threadToKey.set(threadId, key)
+      this.keyCwds.set(key, cwd)
+      this.keyDefaults.set(key, {
+        ...(typeof res?.model === 'string' && !model ? { model: res.model } : {}),
+        ...(typeof res?.reasoningEffort === 'string' && !effort ? { effort: res.reasoningEffort } : {}),
+        ...(typeof res?.approvalPolicy === 'string' && !policy ? { approvalPolicy: res.approvalPolicy } : {}),
+        ...(normalizeSandboxName(res?.sandbox) && !policy ? { sandbox: normalizeSandboxName(res?.sandbox) } : {})
+      })
       this.emit({ type: 'session', key, sessionId: threadId, model: res?.model || model, mode: o.mode })
     } else {
       this.emit({ type: 'session', key, sessionId: threadId, model })
     }
+
+    const prev = this.keyOverridden.get(key) ?? {}
+    const needModeRestore = !policy && Boolean(prev.mode)
+    const needModelRestore = !model && Boolean(prev.model)
+    const needEffortRestore = !effort && Boolean(prev.effort)
+    let def = this.keyDefaults.get(key) ?? {}
+    if (
+      (needModeRestore && (!def.approvalPolicy || !def.sandbox)) ||
+      (needModelRestore && !def.model) ||
+      (needEffortRestore && !def.effort)
+    ) {
+      const cfg = await this.readConfig().catch(() => ({} as Record<string, unknown>))
+      def = {
+        model: def.model ?? (typeof cfg.model === 'string' ? cfg.model : undefined),
+        effort: def.effort ?? (typeof cfg.model_reasoning_effort === 'string' ? cfg.model_reasoning_effort : undefined),
+        approvalPolicy: def.approvalPolicy ?? (typeof cfg.approval_policy === 'string' ? cfg.approval_policy : 'on-request'),
+        sandbox: def.sandbox ?? (typeof cfg.sandbox_mode === 'string' ? cfg.sandbox_mode : 'workspace-write')
+      }
+      this.keyDefaults.set(key, def)
+    }
+    const turnApproval = policy?.approvalPolicy ?? (needModeRestore ? def.approvalPolicy : undefined)
+    const turnSandbox = policy?.sandbox ?? (needModeRestore ? def.sandbox : undefined)
+    const turnModel = model ?? (needModelRestore ? def.model : undefined)
+    const turnEffort = effort ?? (needEffortRestore ? def.effort : undefined)
+    this.keyOverridden.set(key, {
+      mode: Boolean(policy),
+      model: Boolean(model),
+      effort: Boolean(effort)
+    })
 
     // Codex 的 slash 指令是它的終端機介面實作的，這裡對應到 app-server 的操作
     const slash = o.prompt?.trim().match(/^\/(compact|review|init)(?:\s+([\s\S]*))?$/)
@@ -429,17 +577,20 @@ export class CodexAppClient {
     }
 
     const done = new Promise<void>((resolve) => {
-      this.active.set(key, {
+      const turn: ActiveTurn = {
         threadId: threadId!,
         wroteText: false,
         streamedItems: new Set(),
         shownErrors: new Set(),
         finish: () => {
-          if (this.active.get(key)?.threadId === threadId) this.active.delete(key)
+          if (turn.finished) return
+          turn.finished = true
+          if (this.active.get(key) === turn) this.active.delete(key)
           this.clearKeyPerms(key, false)
           resolve()
         }
-      })
+      }
+      this.active.set(key, turn)
     })
     const turnState = this.active.get(key)!
 
@@ -448,6 +599,12 @@ export class CodexAppClient {
       if (slash?.[1] === 'compact') {
         // 壓縮會在 thread 上開一個 turn，turnId 由 turn/started 通知補上
         await this.request('thread/compact/start', { threadId })
+      } else if (o.codexReviewTarget) {
+        res = await this.request('review/start', {
+          threadId,
+          target: o.codexReviewTarget,
+          delivery: 'inline'
+        })
       } else if (slash?.[1] === 'review') {
         const focus = slash[2]?.trim()
         res = await this.request('review/start', {
@@ -456,12 +613,17 @@ export class CodexAppClient {
           delivery: 'inline'
         })
       } else {
+        const prevCwd = this.keyCwds.get(key)
+        const cwdChanged = prevCwd !== cwd
+        if (cwdChanged) this.keyCwds.set(key, cwd)
         res = await this.request('turn/start', {
           threadId,
           input,
-          model,
-          effort,
-          ...(policy ? { approvalPolicy: policy.approvalPolicy, sandboxPolicy: sandboxPolicy(policy.sandbox) } : {})
+          ...(cwdChanged ? { cwd } : {}),
+          model: turnModel,
+          effort: turnEffort,
+          ...(turnApproval ? { approvalPolicy: turnApproval } : {}),
+          ...(turnSandbox ? { sandboxPolicy: sandboxPolicy(turnSandbox) } : {})
         })
       }
       if (res?.turn?.id) turnState.turnId = res.turn.id
@@ -481,24 +643,119 @@ export class CodexAppClient {
   async stop(key: string): Promise<void> {
     const turn = this.active.get(key)
     this.clearKeyPerms(key, true)
-    if (!turn) return
+    if (!turn || turn.finished) return
     turn.stopped = true
+    let resolveWait!: () => void
+    const wait = new Promise<void>((resolve) => {
+      resolveWait = resolve
+    })
+    const timer = setTimeout(() => {
+      turn.finish()
+      resolveWait()
+    }, 3000)
+    const orig = turn.finish
+    turn.finish = () => {
+      clearTimeout(timer)
+      orig()
+      resolveWait()
+    }
     if (turn.turnId) {
       await this.request('turn/interrupt', { threadId: turn.threadId, turnId: turn.turnId }).catch(() => {})
     }
-    // 等 turn/completed；app-server 沒回應時不要讓 UI 卡住
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        turn.finish()
-        resolve()
-      }, 3000)
-      const orig = turn.finish
-      turn.finish = () => {
-        clearTimeout(timer)
-        orig()
-        resolve()
-      }
+    if (!turn.finished) await wait
+  }
+
+  forget(key: string): void {
+    const tid = this.keyThreads.get(key)
+    this.keyThreads.delete(key)
+    if (tid && this.threadToKey.get(tid) === key) this.threadToKey.delete(tid)
+    this.keyCwds.delete(key)
+    this.keyDefaults.delete(key)
+    this.keyOverridden.delete(key)
+  }
+
+  /** 使用 `thread/fork` 從既有 Codex thread 建立新分支。 */
+  async forkThread(threadId: string, cwd?: string): Promise<{ sessionId: string }> {
+    if (!SAFE_ID.test(threadId)) throw new Error(t('無效的對話 ID'))
+    await this.ensureReady()
+    const resolvedCwd = cwd && existsSync(cwd) ? cwd : homedir()
+    const res = await this.request('thread/fork', {
+      threadId,
+      cwd: resolvedCwd,
+      excludeTurns: true
     })
+    const forkedId = String(res?.thread?.id || '')
+    if (!forkedId) throw new Error(t('建立分支失敗：CLI 未回傳新對話 ID'))
+    return { sessionId: forkedId }
+  }
+
+  /** 使用 ephemeral thread 執行旁支提問（/side、/btw），不寫入歷史與側欄。 */
+  async askSideQuestion(opts: {
+    threadId?: string
+    cwd?: string
+    prompt: string
+    model?: string
+    effort?: string
+  }): Promise<{ text: string }> {
+    await this.ensureReady()
+    const resolvedCwd = cwdExists(opts.cwd) ? opts.cwd! : homedir()
+    const safeModel = opts.model && SAFE_TOKEN.test(opts.model) ? opts.model : undefined
+    const safeEffort = opts.effort && SAFE_TOKEN.test(opts.effort) ? opts.effort : undefined
+
+    const threadRes =
+      opts.threadId && SAFE_ID.test(opts.threadId)
+        ? await this.request('thread/fork', {
+            threadId: opts.threadId,
+            cwd: resolvedCwd,
+            ephemeral: true,
+            excludeTurns: true
+          })
+        : await this.request('thread/start', {
+            cwd: resolvedCwd,
+            ephemeral: true
+          })
+    const ephemeralThreadId = String(threadRes?.thread?.id || '')
+    if (!ephemeralThreadId) throw new Error(t('無法建立 Codex 旁支對話'))
+
+    const resultPromise = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.sideCollectors.delete(ephemeralThreadId)) {
+          reject(new Error(t('旁支提問逾時（120 秒）')))
+        }
+      }, 120000)
+      this.sideCollectors.set(ephemeralThreadId, {
+        text: '',
+        streamedItems: new Set(),
+        resolve: (text) => {
+          clearTimeout(timer)
+          resolve(text)
+        },
+        reject: (err) => {
+          clearTimeout(timer)
+          reject(err)
+        }
+      })
+    })
+
+    try {
+      await this.request('turn/start', {
+        threadId: ephemeralThreadId,
+        input: [{ type: 'text', text: opts.prompt, text_elements: [] }],
+        ...(safeModel ? { model: safeModel } : {}),
+        ...(safeEffort ? { effort: safeEffort } : {}),
+        approvalPolicy: 'never',
+        sandboxPolicy: { type: 'readOnly', networkAccess: false }
+      })
+    } catch (err) {
+      const sc = this.sideCollectors.get(ephemeralThreadId)
+      if (sc) {
+        this.sideCollectors.delete(ephemeralThreadId)
+        sc.reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    }
+
+    const text = await resultPromise
+    return { text }
   }
 
   /** 讀取帳號可用的模型；失敗時回傳空陣列。 */
@@ -540,6 +797,191 @@ export class CodexAppClient {
     return this.request('account/rateLimits/read', {})
   }
 
+  async listHooks(cwd?: string, threadId?: string): Promise<HookGroupEntry[]> {
+    await this.ensureReady()
+    const res = await this.request(
+      'hooks/list',
+      threadId && SAFE_ID.test(threadId) ? { threadId } : { cwds: cwd && existsSync(cwd) ? [cwd] : [] }
+    )
+    const entries: any[] = Array.isArray(res?.data) ? res.data : []
+    const groups = new Map<string, HookGroupEntry['items']>()
+    for (const entry of entries) {
+      const hooks: any[] = Array.isArray(entry?.hooks) ? entry.hooks : []
+      for (const h of hooks) {
+        const event = String(h?.event || h?.hookEvent || 'Hook')
+        const list = groups.get(event) ?? []
+        list.push({
+          name: String(h?.name || h?.id || 'hook'),
+          matcher: typeof h?.matcher === 'string' ? h.matcher : undefined,
+          command: String(h?.command || h?.script || JSON.stringify(h)),
+          source: String(h?.source || entry?.cwd || 'config.toml'),
+          filePath: typeof h?.filePath === 'string' ? h.filePath : undefined
+        })
+        groups.set(event, list)
+      }
+    }
+    return [...groups.entries()].map(([event, items]) => ({ event, items }))
+  }
+
+  async listExperimentalFeatures(threadId?: string): Promise<ExperimentalFeatureItem[]> {
+    await this.ensureReady()
+    const res = await this.request('experimentalFeature/list', threadId && SAFE_ID.test(threadId) ? { threadId } : {})
+    const data: any[] = Array.isArray(res?.data) ? res.data : []
+    return data.map((f) => ({
+      name: String(f.name || ''),
+      displayName: typeof f.displayName === 'string' ? f.displayName : undefined,
+      description: typeof f.description === 'string' ? f.description : undefined,
+      stage: String(f.stage || 'experimental'),
+      enabled: Boolean(f.enabled),
+      defaultEnabled: Boolean(f.defaultEnabled)
+    }))
+  }
+
+  async setExperimentalFeature(name: string, enabled: boolean): Promise<void> {
+    if (!SAFE_TOKEN.test(name)) throw new Error(t('無效的功能名稱'))
+    await this.ensureReady()
+    await this.request('experimentalFeature/enablement/set', { enablement: { [name]: enabled } })
+    await this.writeConfig(`features.${name}`, enabled).catch(() => {})
+  }
+
+  async listApps(threadId?: string): Promise<CodexAppItem[]> {
+    await this.ensureReady()
+    const res = await this.request('app/list', threadId && SAFE_ID.test(threadId) ? { threadId } : {})
+    const data: any[] = Array.isArray(res?.data) ? res.data : []
+    return data.map((a) => ({
+      id: String(a.id || ''),
+      name: String(a.name || a.id || ''),
+      description: typeof a.description === 'string' ? a.description : undefined,
+      isEnabled: a.isEnabled !== false,
+      isAccessible: Boolean(a.isAccessible)
+    }))
+  }
+
+  async detectExternalImports(cwd?: string): Promise<CodexImportCandidate[]> {
+    await this.ensureReady()
+    const res = await this.request('externalAgentConfig/detect', {
+      includeHome: true,
+      ...(cwd && existsSync(cwd) ? { cwds: [cwd] } : {})
+    })
+    const items: any[] = Array.isArray(res?.items) ? res.items : []
+    return items.map((it) => ({
+      itemType: String(it.itemType || 'config'),
+      description: String(it.description || it.itemType || ''),
+      cwd: typeof it.cwd === 'string' ? it.cwd : null,
+      raw: it
+    }))
+  }
+
+  async runExternalImport(items: unknown[]): Promise<void> {
+    await this.ensureReady()
+    await this.request('externalAgentConfig/import', { migrationItems: items })
+  }
+
+  async readDebugConfig(cwd?: string): Promise<HookGroupEntry[]> {
+    await this.ensureReady()
+    const res = await this.request('config/read', {
+      ...(cwd && existsSync(cwd) ? { cwd } : {}),
+      includeLayers: true
+    })
+    const groups: HookGroupEntry[] = []
+    if (res?.config && typeof res.config === 'object') {
+      groups.push({
+        event: t('合併後生效設定'),
+        items: Object.entries<unknown>(res.config).map(([k, v]) => ({
+          name: k,
+          command: typeof v === 'string' ? v : JSON.stringify(v),
+          source: 'effective'
+        }))
+      })
+    }
+    const layers: any[] = Array.isArray(res?.layers) ? res.layers : []
+    for (const layer of layers) {
+      const src = layer?.name
+      const title =
+        typeof src === 'string'
+          ? src
+          : src?.file
+            ? `${src.type || 'file'}: ${src.file}`
+            : JSON.stringify(src || 'layer')
+      const cfg = layer?.config && typeof layer.config === 'object' ? Object.entries<unknown>(layer.config) : []
+      groups.push({
+        event: title,
+        items: cfg.map(([k, v]) => ({
+          name: k,
+          command: typeof v === 'string' ? v : JSON.stringify(v),
+          source: layer?.disabledReason ? `disabled: ${layer.disabledReason}` : `v${layer?.version || '?'}`,
+          filePath: typeof src?.file === 'string' ? src.file : undefined
+        }))
+      })
+    }
+    return groups
+  }
+
+  getWarnings(): Array<{ threadId?: string; message: string; at: number }> {
+    return [...this.warnings]
+  }
+
+  async uploadFeedback(classification: string, reason: string, threadId?: string): Promise<void> {
+    await this.ensureReady()
+    await this.request('feedback/upload', {
+      classification: classification.trim() || 'other',
+      reason: reason.trim() || null,
+      includeLogs: false,
+      ...(threadId && SAFE_ID.test(threadId) ? { threadId } : {})
+    })
+  }
+
+  async threadGoal(
+    action: 'get' | 'set' | 'clear',
+    threadId: string,
+    objective?: string
+  ): Promise<{ objective?: string; status?: string }> {
+    if (!SAFE_ID.test(threadId)) throw new Error(t('無效的對話 ID'))
+    await this.ensureReady()
+    if (action === 'get') {
+      const res = await this.request('thread/goal/get', { threadId })
+      const g = res?.goal ?? res
+      return {
+        objective: typeof g?.objective === 'string' ? g.objective : undefined,
+        status: typeof g?.status === 'string' ? g.status : undefined
+      }
+    }
+    if (action === 'clear') {
+      await this.request('thread/goal/clear', { threadId, origin: 'user' })
+      return {}
+    }
+    const res = await this.request('thread/goal/set', {
+      threadId,
+      objective: objective?.trim() || '',
+      origin: 'user'
+    })
+    const g = res?.goal ?? res
+    return {
+      objective: typeof g?.objective === 'string' ? g.objective : objective?.trim(),
+      status: typeof g?.status === 'string' ? g.status : 'active'
+    }
+  }
+
+  async archiveThread(threadId: string): Promise<void> {
+    if (!SAFE_ID.test(threadId)) throw new Error(t('無效的對話 ID'))
+    await this.ensureReady()
+    await this.request('thread/archive', { threadId })
+  }
+
+  async listThreads(limit = 20): Promise<Array<{ id: string; title: string; cwd?: string; updatedAt?: number }>> {
+    await this.ensureReady()
+    const res = await this.request('thread/list', { limit, archived: false })
+    const data: any[] = Array.isArray(res?.data) ? res.data : []
+    return data
+      .filter((th) => th && typeof th.id === 'string')
+      .map((th) => ({
+        id: String(th.id),
+        title: String(th.name || th.preview || th.id),
+        cwd: typeof th.cwd === 'string' ? th.cwd : undefined,
+        updatedAt: typeof th.updatedAt === 'number' ? th.updatedAt * 1000 : undefined
+      }))
+  }
+
   shutdown(): void {
     if (!this.proc) return
     const child = this.proc
@@ -548,7 +990,29 @@ export class CodexAppClient {
   }
 }
 
-function oneLine(s: string, max = 90): string {
-  const clean = s.replace(/\s+/g, ' ').trim()
-  return clean.length > max ? clean.slice(0, max - 1) + '…' : clean
+export async function withCodexClient<T>(
+  fn: (client: CodexAppClient) => Promise<T>,
+  timeoutMs = 20000
+): Promise<T> {
+  const client = new CodexAppClient()
+  try {
+    return await withTimeout(fn(client), timeoutMs)
+  } finally {
+    client.shutdown()
+  }
+}
+
+function cwdExists(p?: string): boolean {
+  return Boolean(p && existsSync(p))
+}
+
+function normalizeSandboxName(sb: unknown): string | undefined {
+  if (typeof sb === 'string' && sb.trim()) return sb.trim()
+  if (sb && typeof sb === 'object' && typeof (sb as any).type === 'string') {
+    const tp = (sb as any).type
+    if (tp === 'readOnly') return 'read-only'
+    if (tp === 'dangerFullAccess') return 'danger-full-access'
+    if (tp === 'workspaceWrite') return 'workspace-write'
+  }
+  return undefined
 }

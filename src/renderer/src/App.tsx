@@ -100,12 +100,13 @@ function Resizer() {
     e.preventDefault()
     ref.current?.classList.add('dragging')
     document.body.classList.add('resizing')
+    let lastW = ''
     const move = (m: MouseEvent) => {
-      const w = `${Math.min(560, Math.max(240, m.clientX))}px`
-      document.documentElement.style.setProperty('--side-w', w)
-      localStorage.setItem('sideW', w)
+      lastW = `${Math.min(560, Math.max(240, m.clientX))}px`
+      document.documentElement.style.setProperty('--side-w', lastW)
     }
     const up = () => {
+      if (lastW) localStorage.setItem('sideW', lastW)
       ref.current?.classList.remove('dragging')
       document.body.classList.remove('resizing')
       window.removeEventListener('mousemove', move)
