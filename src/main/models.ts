@@ -52,9 +52,9 @@ export async function getProviderCapabilities(provider: ProviderId, cwd?: string
 // ================================================================ Claude Code（讀取 ~/.claude/cache/model-catalog 與 settings.json）
 async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilities> {
   const home = homedir()
-  let defaultModel: string | undefined
+  let settingsModel: string | undefined
   let defaultMode: string | undefined
-  let defaultEffort: string | undefined
+  let settingsEffort: string | undefined
   const modelEffortOverrides = new Map<string, string>()
 
   const claudeSettingsPaths: string[] = []
@@ -66,11 +66,11 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
   for (const cfgPath of claudeSettingsPaths) {
     try {
       const settings = JSON.parse(await fs.readFile(cfgPath, 'utf8'))
-      if (!defaultModel && typeof settings.model === 'string' && settings.model.trim()) {
-        defaultModel = settings.model.trim()
+      if (!settingsModel && typeof settings.model === 'string' && settings.model.trim()) {
+        settingsModel = settings.model.trim()
       }
-      if (!defaultEffort && typeof settings.effortLevel === 'string' && settings.effortLevel.trim()) {
-        defaultEffort = settings.effortLevel.trim()
+      if (!settingsEffort && typeof settings.effortLevel === 'string' && settings.effortLevel.trim()) {
+        settingsEffort = settings.effortLevel.trim()
       }
       if (settings.modelSettings && typeof settings.modelSettings === 'object') {
         for (const [mId, mCfg] of Object.entries<any>(settings.modelSettings)) {
@@ -108,6 +108,7 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
   const seen = new Set<string>()
   const aliasTargets = new Map<string, string>()
   let catalogStateModel: string | undefined
+  let catalogDefaultEffort: string | undefined
   const catalogDir = join(claudeDir(), 'cache', 'model-catalog')
 
   try {
@@ -123,7 +124,7 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
         /* 忽略 */
       }
     }
-    scored.sort((a, b) => b.fetchedAt - a.fetchedAt || Number(b.isCc) - Number(a.isCc))
+    scored.sort((a, b) => Number(b.isCc) - Number(a.isCc) || b.fetchedAt - a.fetchedAt)
 
     for (const item of scored) {
       const raw = item.raw
@@ -132,8 +133,8 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
       if (!catalogStateModel && typeof stateModel === 'string' && stateModel.trim()) {
         catalogStateModel = stateModel.trim()
       }
-      if (!defaultEffort && typeof raw?.catalog?.state?.thinking?.effort === 'string') {
-        defaultEffort = raw.catalog.state.thinking.effort
+      if (!catalogDefaultEffort && typeof raw?.catalog?.state?.thinking?.effort === 'string') {
+        catalogDefaultEffort = raw.catalog.state.thinking.effort
       }
       const rawAliases = raw?.catalog?.config?.provider_alias_targets
       if (rawAliases && typeof rawAliases === 'object') {
@@ -172,10 +173,6 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
     /* 使用下方的備援 */
   }
 
-  if (!defaultModel && catalogStateModel) {
-    defaultModel = catalogStateModel
-  }
-
   if (models.length === 0) {
     models.push(
       { id: 'opus', name: 'Claude Opus', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
@@ -190,17 +187,36 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
       m.defaultEffort = override
     }
   }
-  if (defaultModel) {
-    const def = defaultModel.toLowerCase()
-    const aliasId = aliasTargets.get(def)
+
+  const resolveClaudeModel = (raw: string): { id: string; matched?: ModelOption } => {
+    const lower = raw.toLowerCase()
+    const aliasId = aliasTargets.get(lower)
     const matched =
       (aliasId ? models.find((m) => m.id === aliasId) : undefined) ??
-      models.find((m) => m.id === defaultModel || m.name.toLowerCase() === def)
-    if (matched) {
-      if (matched.id !== defaultModel) defaultModel = matched.name
-      if (matched.defaultEffort) defaultEffort = matched.defaultEffort
+      models.find((m) => m.id === raw || m.name.toLowerCase() === lower)
+    return { id: matched?.id ?? aliasId ?? raw, matched }
+  }
+
+  let defaultModel: string | undefined
+  let defaultModelId: string | undefined
+  if (catalogStateModel) {
+    const res = resolveClaudeModel(catalogStateModel)
+    defaultModelId = res.id
+    defaultModel = res.matched?.name ?? res.id
+  }
+
+  let configuredModel: string | undefined
+  if (settingsModel && settingsModel.toLowerCase() !== 'default') {
+    configuredModel = resolveClaudeModel(settingsModel).id
+  }
+
+  let defaultEffort = settingsEffort || catalogDefaultEffort
+  if (defaultModelId) {
+    const matchedDefault = models.find((m) => m.id === defaultModelId)
+    if (matchedDefault?.defaultEffort) {
+      defaultEffort = matchedDefault.defaultEffort
     } else if (!defaultEffort) {
-      const directOverride = modelEffortOverrides.get(aliasId ?? defaultModel)
+      const directOverride = modelEffortOverrides.get(defaultModelId)
       if (directOverride) defaultEffort = directOverride
     }
   }
@@ -208,6 +224,8 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
   return {
     provider: 'claude',
     defaultModel,
+    defaultModelId,
+    configuredModel,
     defaultMode,
     defaultEffort,
     models,
@@ -551,14 +569,14 @@ async function listCodexModels(): Promise<CodexModelList | undefined> {
 
 async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
   const codexHome = codexHomeDir()
-  let defaultModel: string | undefined
+  let configuredModel: string | undefined
   let defaultEffort: string | undefined
   let defaultMode = 'default'
 
   try {
     const toml = await fs.readFile(join(codexHome, 'config.toml'), 'utf8')
     const mm = toml.match(/^\s*model\s*=\s*["']([^"']+)["']/m)
-    if (mm?.[1]) defaultModel = mm[1].trim()
+    if (mm?.[1]) configuredModel = mm[1].trim()
     const em = toml.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m)
     if (em?.[1]) defaultEffort = em[1].trim()
     const am = toml.match(/^\s*approval_policy\s*=\s*["']([^"']+)["']/m)
@@ -584,16 +602,19 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
   }
 
   const listed = await listCodexModels()
-  if (defaultModel) {
-    const hit = listed?.models.find((m) => m.id === defaultModel)
-    add(hit ?? { id: defaultModel, name: defaultModel, efforts: ['low', 'medium', 'high'] })
+  if (configuredModel) {
+    const hit = listed?.models.find((m) => m.id === configuredModel)
+    add(hit ?? { id: configuredModel, name: configuredModel, efforts: ['low', 'medium', 'high'] })
   }
   for (const m of listed?.models ?? []) add(m)
-  if (!defaultModel) defaultModel = listed?.defaultModel
+  const defaultModelId = listed?.defaultModel
+  const defaultModel = defaultModelId ? (map.get(defaultModelId)?.name ?? defaultModelId) : undefined
 
   return {
     provider: 'codex',
     defaultModel,
+    defaultModelId,
+    configuredModel,
     defaultMode,
     defaultEffort,
     models: [...map.values()],

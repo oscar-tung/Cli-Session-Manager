@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ProviderId } from '../shared/types'
@@ -12,6 +12,51 @@ import type { ProviderId } from '../shared/types'
 /** `~/.claude` */
 export function claudeDir(): string {
   return join(homedir(), '.claude')
+}
+
+/** Claude 桌面端存放本機 Code session 索引（`local_*.json`）的目錄清單（僅回傳實際存在者）。 */
+export function claudeDesktopSessionRoots(): string[] {
+  const candidates: string[] = []
+  const pushIfExists = (dir: string) => {
+    try {
+      if (existsSync(dir)) candidates.push(dir)
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+    const claudeDataDir = join(localAppData, 'Claude-Data')
+    try {
+      for (const entry of readdirSync(claudeDataDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          pushIfExists(join(claudeDataDir, entry.name, 'claude-code-sessions'))
+        }
+      }
+    } catch {
+      /* 忽略 */
+    }
+    const packagesDir = join(localAppData, 'Packages')
+    try {
+      for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^Claude_/i.test(entry.name)) {
+          pushIfExists(join(packagesDir, entry.name, 'LocalCache', 'Roaming', 'Claude', 'claude-code-sessions'))
+        }
+      }
+    } catch {
+      /* 忽略 */
+    }
+    const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
+    pushIfExists(join(appData, 'Claude', 'claude-code-sessions'))
+  } else if (process.platform === 'darwin') {
+    pushIfExists(join(homedir(), 'Library', 'Application Support', 'Claude', 'claude-code-sessions'))
+  } else {
+    const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
+    pushIfExists(join(configHome, 'Claude', 'claude-code-sessions'))
+  }
+
+  return [...new Set(candidates)]
 }
 
 /** `~/.gemini/antigravity-cli` */

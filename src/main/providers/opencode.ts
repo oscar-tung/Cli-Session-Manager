@@ -181,7 +181,7 @@ export async function loadOpencodeTranscript(id: string): Promise<{ messages: Ch
 
         const text = textChunks.join('')
         const prev = messages[messages.length - 1]
-        if (prev && prev.role === 'assistant') {
+        if (prev && prev.role === 'assistant' && !prev.text.trim()) {
           if (thinking) prev.thinking = prev.thinking ? `${prev.thinking}\n${thinking}` : thinking
           if (text) prev.text = prev.text ? `${prev.text}\n\n${text}` : text
           if (tools.length > 0) prev.tools = [...(prev.tools || []), ...tools]

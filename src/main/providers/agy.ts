@@ -121,6 +121,7 @@ export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMes
         timestamp: o.created_at ? new Date(o.created_at).getTime() : undefined
       })
     } else if (o.type === 'PLANNER_RESPONSE') {
+      if (currentAssistant?.text.trim()) currentAssistant = null
       if (!currentAssistant) {
         currentAssistant = {
           id: `agy-a-${o.step_index ?? messages.length}`,

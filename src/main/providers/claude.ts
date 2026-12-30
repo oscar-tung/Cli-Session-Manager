@@ -1,7 +1,8 @@
 import { promises as fs } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
+import { t } from '../../shared/i18n'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
-import { claudeDir } from '../cliPaths'
+import { claudeDesktopSessionRoots, claudeDir } from '../cliPaths'
 import { summarizeToolArgs } from '../toolSummary'
 import { oneLine, UUID } from '../validate'
 
@@ -100,7 +101,7 @@ async function parseSession(
       if (!cwd && typeof o.cwd === 'string') cwd = o.cwd
       const t = extractTitle(o)
       if (t) explicitTitle = t // 保留最新的
-      if (!firstUser && o.type === 'user' && !o.isMeta && !o.isSidechain) {
+      if (!firstUser && o.type === 'user' && !o.isMeta && !o.isSidechain && !o.isCompactSummary && !o.isVisibleInTranscriptOnly) {
         const txt = userText(o.message?.content)
         if (txt) firstUser = txt
       }
@@ -130,6 +131,10 @@ function extractTitle(o: any): string | undefined {
   }
 }
 
+function stripPastedContentTags(text: string): string {
+  return text.replace(/<pasted_content(?:\s+[^>]*)?>\r?\n?([\s\S]*?)\r?\n?<\/pasted_content(?:\s+[^>]*)?>/g, '$1')
+}
+
 function userText(content: unknown): string | undefined {
   let text: string | undefined
   if (typeof content === 'string') text = content
@@ -138,7 +143,7 @@ function userText(content: unknown): string | undefined {
     text = (part as any)?.text
   }
   if (!text) return
-  text = text.trim()
+  text = stripPastedContentTags(text).trim()
   if (!text || text.startsWith('<') || text.startsWith('Caveat:')) return
   return text
 }
@@ -156,11 +161,70 @@ export async function deleteClaudeSession(id: string): Promise<void> {
     }
     await fs.rm(file, { force: true })
     cache.delete(file)
-    // 附屬資料夾（subagent 對話紀錄 / 工具結果），若存在
+    // 附屬資料夾（subagent 對話紀錄 / 工具結果）與桌面端釋放標記，若存在
     await fs.rm(resolve(ROOT, d, id), { recursive: true, force: true })
+    await fs.rm(resolve(ROOT, d, `${id}.desktop-released.json`), { force: true })
+    await removeClaudeDesktopSession(id)
     return
   }
   throw new Error('Session file not found')
+}
+
+/**
+ * 同步清理 Claude 桌面端的本機 session 索引（`local_*.json`、`waiting-input` 與寫入 `deleted_<id>`），
+ * 避免刪除 `.jsonl` 後桌面端側欄仍殘留項目。此步驟為 best-effort，失敗不影響主刪除流程。
+ */
+export async function removeClaudeDesktopSession(
+  cliSessionId: string,
+  roots: string[] = claudeDesktopSessionRoots()
+): Promise<void> {
+  for (const root of roots) {
+    let accountDirs
+    try {
+      accountDirs = await fs.readdir(root, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const acc of accountDirs) {
+      if (!acc.isDirectory()) continue
+      const accPath = join(root, acc.name)
+      let orgDirs
+      try {
+        orgDirs = await fs.readdir(accPath, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const org of orgDirs) {
+        if (!org.isDirectory()) continue
+        const orgPath = join(accPath, org.name)
+        let files: string[]
+        try {
+          files = await fs.readdir(orgPath)
+        } catch {
+          continue
+        }
+        for (const f of files) {
+          if (!/^local_.+\.json$/i.test(f)) continue
+          const filePath = join(orgPath, f)
+          try {
+            const raw = await fs.readFile(filePath, 'utf8')
+            if (!raw.includes(cliSessionId)) continue
+            const obj = JSON.parse(raw)
+            if (obj?.cliSessionId !== cliSessionId) continue
+            await fs.rm(filePath, { force: true })
+            if (typeof obj.sessionId === 'string' && /^local_[0-9a-f-]{36}$/i.test(obj.sessionId)) {
+              const wiDir = join(orgPath, 'waiting-input')
+              await fs.rm(join(wiDir, obj.sessionId), { force: true }).catch(() => {})
+              await fs.rm(join(wiDir, `${obj.sessionId}.json`), { force: true }).catch(() => {})
+            }
+            await fs.writeFile(join(orgPath, `deleted_${cliSessionId}`), String(Date.now()), 'utf8')
+          } catch {
+            /* 單一檔案失敗不中斷其餘清理 */
+          }
+        }
+      }
+    }
+  }
 }
 
 export async function loadClaudeTranscript(
@@ -201,18 +265,37 @@ export async function loadClaudeTranscript(
       continue
     }
     if (!cwd && typeof o.cwd === 'string') cwd = o.cwd
-    if (o.isSidechain || o.isMeta) continue
+    if (o.isSidechain || o.isMeta || o.isCompactSummary || o.isVisibleInTranscriptOnly) continue
 
-    // CLI 本機執行的指令（/usage、/context…）的輸出
-    if (o.type === 'system' && o.subtype === 'local_command' && typeof o.content === 'string') {
-      const out = o.content.match(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/)?.[1]?.trim()
-      if (out) {
+    const ts = o.timestamp ? new Date(o.timestamp).getTime() : undefined
+
+    // CLI 本機執行的指令（/usage、/context…）與對話壓縮／系統通知
+    if (o.type === 'system') {
+      if (o.subtype === 'local_command' && typeof o.content === 'string') {
+        const out = o.content.match(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/)?.[1]?.trim()
+        if (out) {
+          messages.push({
+            id: o.uuid || `l-${messages.length}`,
+            role: 'assistant',
+            text: out,
+            timestamp: ts,
+            tools: []
+          })
+        }
+      } else if (o.subtype === 'compact_boundary') {
+        const content = typeof o.content === 'string' ? o.content.trim() : ''
         messages.push({
-          id: o.uuid || `l-${messages.length}`,
-          role: 'assistant',
-          text: out,
-          timestamp: o.timestamp ? new Date(o.timestamp).getTime() : undefined,
-          tools: []
+          id: o.uuid || `sys-${messages.length}`,
+          role: 'system',
+          text: content === 'Conversation compacted' || !content ? t('對話已壓縮') : content,
+          timestamp: ts
+        })
+      } else if (o.subtype === 'informational' && typeof o.content === 'string' && o.content.trim()) {
+        messages.push({
+          id: o.uuid || `sys-${messages.length}`,
+          role: 'system',
+          text: o.content.trim(),
+          timestamp: ts
         })
       }
       continue
@@ -227,6 +310,31 @@ export async function loadClaudeTranscript(
         }
         continue
       }
+      const rawText = rawClaudeUserText(content)
+      if (rawText.startsWith('<task-notification>')) {
+        const summary = rawText.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim()
+        if (summary) {
+          messages.push({
+            id: o.uuid || `sys-${messages.length}`,
+            role: 'system',
+            text: summary,
+            timestamp: ts
+          })
+        }
+        continue
+      }
+      if (rawText.startsWith('<local-command-stdout>')) {
+        const out = rawText.match(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/)?.[1]?.trim()
+        if (out) {
+          messages.push({
+            id: o.uuid || `sys-${messages.length}`,
+            role: 'system',
+            text: out,
+            timestamp: ts
+          })
+        }
+        continue
+      }
       const txt = extractClaudeUserText(content)
       const imageCount = Array.isArray(content) ? content.filter((p: any) => p?.type === 'image').length : 0
       if (!txt && !imageCount) continue
@@ -236,7 +344,7 @@ export async function loadClaudeTranscript(
         role: 'user',
         text: txt ?? '',
         imageCount: imageCount || undefined,
-        timestamp: o.timestamp ? new Date(o.timestamp).getTime() : undefined
+        timestamp: ts
       })
     } else if (o.type === 'assistant' && o.message?.role === 'assistant') {
       const apiId: string = o.message.id || o.uuid || `a-${messages.length}`
@@ -285,18 +393,27 @@ export async function loadClaudeTranscript(
   return { messages: cleaned, cwd }
 }
 
-function extractClaudeUserText(content: unknown): string | undefined {
-  let text = ''
-  if (typeof content === 'string') {
-    text = content
-  } else if (Array.isArray(content)) {
-    const texts = content
+function rawClaudeUserText(content: unknown): string {
+  if (typeof content === 'string') return content.trim()
+  if (Array.isArray(content)) {
+    return content
       .filter((p: any) => p?.type === 'text' && typeof p.text === 'string')
       .map((p: any) => p.text)
-    text = texts.join('\n')
+      .join('\n')
+      .trim()
   }
-  text = text.trim()
-  if (!text || text.startsWith('<local-command') || text.startsWith('<command-name>') || text.startsWith('Caveat:')) {
+  return ''
+}
+
+function extractClaudeUserText(content: unknown): string | undefined {
+  const text = rawClaudeUserText(content)
+  if (
+    !text ||
+    text.startsWith('<local-command') ||
+    text.startsWith('<command-name>') ||
+    text.startsWith('<system-reminder>') ||
+    text.startsWith('Caveat:')
+  ) {
     // 若被包在 `<command-name>/foo</command-name>` 中，取出 slash 指令
     const cmdMatch = text.match(/<command-name>([^<]+)<\/command-name>/)
     const argsMatch = text.match(/<command-args>([\s\S]*?)<\/command-args>/)
@@ -305,7 +422,7 @@ function extractClaudeUserText(content: unknown): string | undefined {
     }
     return undefined
   }
-  return text
+  return stripPastedContentTags(text).trim() || undefined
 }
 
 function markToolStatus(messages: ChatMessage[], toolId: string | undefined, isError: boolean) {

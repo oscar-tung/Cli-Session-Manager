@@ -43,6 +43,10 @@ export interface ModeOption {
 export interface ProviderCapabilities {
   provider: ProviderId
   defaultModel?: string
+  /** CLI 官方／帳號預設模型 ID（例如 Claude 的 `claude-sonnet-5-6`）。 */
+  defaultModelId?: string
+  /** 使用者在 CLI 設定檔中自行指定的模型 ID（例如 `~/.claude/settings.json` 解析出的 `claude-opus-5-6`）。 */
+  configuredModel?: string
   defaultMode?: string
   defaultEffort?: string
   models: ModelOption[]

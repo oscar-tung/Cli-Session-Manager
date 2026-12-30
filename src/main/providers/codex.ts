@@ -1,5 +1,6 @@
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
 import { codexHome } from '../cliPaths'
 import { summarizeToolArgs } from '../toolSummary'
@@ -167,6 +168,51 @@ export async function deleteCodexSession(id: string): Promise<void> {
   await fs.rm(resolved, { force: true })
   cache.delete(resolved)
   fileIndex.delete(id)
+  await removeCodexStateThread(id)
+}
+
+/**
+ * 同步清理 Codex SQLite 索引（`~/.codex/state_*.sqlite` 的 `threads` 等資料表），
+ * 避免刪除 `.jsonl` 後 Codex 桌面端／IDE 仍顯示該對話。此步驟為 best-effort，失敗不影響主刪除流程。
+ */
+async function removeCodexStateThread(id: string): Promise<void> {
+  const home = codexHome()
+  let entries: string[]
+  try {
+    entries = await fs.readdir(home)
+  } catch {
+    return
+  }
+  for (const name of entries) {
+    if (!/^state_\d+\.sqlite$/.test(name)) continue
+    const dbPath = join(home, name)
+    if (!existsSync(dbPath)) continue
+    let db: DatabaseSync | undefined
+    try {
+      db = new DatabaseSync(dbPath)
+      db.exec('PRAGMA busy_timeout = 2000')
+      db.exec('PRAGMA foreign_keys = ON')
+      db.prepare('DELETE FROM threads WHERE id = ?').run(id)
+      try {
+        db.prepare('DELETE FROM thread_read_receipts WHERE thread_id = ?').run(id)
+      } catch {
+        /* 忽略資料表不存在或鎖定 */
+      }
+      try {
+        db.prepare('DELETE FROM thread_spawn_edges WHERE parent_thread_id = ? OR child_thread_id = ?').run(id, id)
+      } catch {
+        /* 忽略資料表不存在或鎖定 */
+      }
+    } catch {
+      /* 失敗不影響主刪除流程 */
+    } finally {
+      try {
+        db?.close()
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }
 }
 
 export async function loadCodexTranscript(
@@ -218,6 +264,7 @@ export async function loadCodexTranscript(
         currentAssistant.text += (currentAssistant.text ? '\n\n' : '') + txt
       }
     } else if (o.type === 'response_item' && o.payload?.type === 'function_call') {
+      if (currentAssistant?.text.trim()) currentAssistant = null
       if (!currentAssistant) {
         currentAssistant = { id: `cx-a-${messages.length}`, role: 'assistant', text: '', timestamp: ts, tools: [] }
         messages.push(currentAssistant)

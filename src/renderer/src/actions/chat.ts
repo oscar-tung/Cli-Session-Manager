@@ -32,6 +32,7 @@ function createChatState(
     extraDirs?: string[]
     title: string
     loaded: boolean
+    model?: string
   }
 ): ChatViewState {
   return {
@@ -55,7 +56,8 @@ function createChatState(
     attachments: [],
     skills: [],
     skillsLoaded: false,
-    model: '',
+    model: opts.model ?? '',
+    modelTouched: false,
     mode: '',
     effort: ''
   }
@@ -104,7 +106,13 @@ export async function showChat(key: string | null): Promise<void> {
   void ensureSkillsLoaded(key)
   const cap = getState().capabilities[c.provider]
   if (!cap || cap.models.length === 0 || !c.mode) {
-    void ensureCapabilities(c.provider, true, c.cwd)
+    void ensureCapabilities(c.provider, true, c.cwd).then((nextCap) => {
+      if (nextCap.provider === 'claude' || nextCap.provider === 'codex') {
+        updateChat(key, (d) => {
+          if (!d.modelTouched && !d.running) d.model = nextCap.configuredModel ?? ''
+        })
+      }
+    })
   }
 
   if (!c.loaded && c.sessionId) {
@@ -138,7 +146,8 @@ export function openSession(sess: SessionInfo): void {
         cwd: sess.cwd,
         extraDirs: sess.extraDirs,
         title: sess.title,
-        loaded: false
+        loaded: false,
+        model: s.capabilities[sess.provider]?.configuredModel
       })
     } else {
       c.title = sess.title
@@ -158,7 +167,8 @@ export function startNewSession(cwd: string, p: ProviderId = getState().provider
       cwd,
       extraDirs,
       title: t('新對話'),
-      loaded: true
+      loaded: true,
+      model: s.capabilities[p]?.configuredModel
     })
   })
   void showChat(key)
@@ -190,6 +200,7 @@ export function createForkedChat(
     c.messages = opts.messages
     c.draft = opts.draft ?? ''
     c.model = source.model
+    c.modelTouched = source.modelTouched
     c.mode = source.mode
     c.effort = source.effort
     c.orchestrator = source.orchestrator ? { ...source.orchestrator } : undefined
@@ -217,10 +228,17 @@ export async function reloadChatTranscript(key: string): Promise<ChatViewState['
 /** 開啟「新 session」對話框。 */
 export function newSession(): void {
   const s = getState()
-  if (!ALL_PROVIDERS.some((p) => isInstalled(s, p))) return
+  if (s.view !== 'all' && !isInstalled(s, s.view)) return
+  const firstInstalled = ALL_PROVIDERS.find((p) => isInstalled(s, p))
+  if (!firstInstalled) return
   mutate((d) => {
-    // 單一 CLI 檢視時新對話就用那個 CLI
-    if (d.view !== 'all') d.provider = d.view
+    // 單一 CLI 檢視時新對話就用那個 CLI；全部檢視時若目前預設 CLI 未安裝，改選第一個已安裝者
+    if (d.view !== 'all') {
+      d.provider = d.view
+    } else if (!isInstalled(d, d.provider)) {
+      d.provider = firstInstalled
+      localStorage.setItem('provider', firstInstalled)
+    }
     d.modal = { type: 'new' }
   })
 }
@@ -287,6 +305,7 @@ export function forgetChat(sess: SessionInfo): void {
 export function setChatOption(key: string, field: 'model' | 'mode' | 'effort', value: string): void {
   updateChat(key, (c) => {
     c[field] = value
+    if (field === 'model') c.modelTouched = true
   })
 }
 

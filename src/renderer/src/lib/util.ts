@@ -97,6 +97,10 @@ export function findCurrentModelOption(cap: ProviderCapabilities | undefined, mo
   if (modelValue) {
     return cap.models.find((m) => m.id === modelValue || m.name.toLowerCase() === modelValue.toLowerCase())
   }
+  if (cap.defaultModelId) {
+    const byId = cap.models.find((m) => m.id === cap.defaultModelId)
+    if (byId) return byId
+  }
   if (cap.defaultModel) {
     const def = cap.defaultModel.toLowerCase()
     return cap.models.find((m) => m.id === cap.defaultModel || m.name.toLowerCase() === def || m.id.includes(def))

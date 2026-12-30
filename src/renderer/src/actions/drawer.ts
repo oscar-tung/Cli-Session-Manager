@@ -139,6 +139,7 @@ export function commitOrchestratorSelection(c: ChatViewState, draft: Orchestrato
   const sel = { ...draft }
   updateChat(c.key, (d) => {
     d.model = 'orchestrator'
+    d.modelTouched = true
     d.orchestrator = sel
   })
   closeDrawer()
@@ -1113,12 +1114,18 @@ export function openExtraDirsDrawer(c: ChatViewState): void {
 export async function openSideQuestionDrawer(c: ChatViewState, prompt: string): Promise<void> {
   showLoading(c, 'btw', t('旁支提問（不寫入對話紀錄）'), prompt)
   try {
+    const cap = getState().capabilities[c.provider]
+    const sideModel =
+      c.model ||
+      ((c.provider === 'claude' || c.provider === 'codex') && cap?.configuredModel && cap.defaultModelId
+        ? cap.defaultModelId
+        : undefined)
     const res = await api.askSideQuestion({
       provider: c.provider,
       prompt,
       sessionId: c.sessionId,
       cwd: c.cwd,
-      model: c.model || undefined,
+      model: sideModel,
       effort: c.effort || undefined,
       extraDirs: c.extraDirs.length ? c.extraDirs : undefined
     })

@@ -724,11 +724,17 @@ async function dispatchPromptToChat(
     chat.provider === 'agy' && !useOrch && !chat.effort && cap?.defaultEffort && activeModel?.efforts?.includes(cap.defaultEffort)
       ? cap.defaultEffort
       : undefined
+  // Claude / Codex：若設定檔指定了預設以外的模型（configuredModel），但本對話刻意選回「預設 (defaultModel)」，
+  // 必須明確傳入 defaultModelId，避免未帶 model 時改用設定檔（settings.json / config.toml）的模型。
+  const explicitDefaultModel =
+    (chat.provider === 'claude' || chat.provider === 'codex') && !overrideModel && !chat.model && cap?.configuredModel && cap.defaultModelId
+      ? cap.defaultModelId
+      : undefined
   const resolvedModel = overrideModel
     ? overrideModel
     : useOrch
       ? resolveOrchestratorModelId(cap!.orchestrator!, orchSel)
-      : chat.model || agyDefaultModel || undefined
+      : chat.model || agyDefaultModel || explicitDefaultModel || undefined
   const resolvedEffort = validEffort || agyDefaultEffort
   const modeOverride = chatModeOverride(s, chat)
   // claude -p 與 agy acp 在未指定模式時會退回 default；若本機預設模式不是 default（例如 auto / accept-edits），主動套用以與終端機一致。

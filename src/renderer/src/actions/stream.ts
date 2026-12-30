@@ -114,13 +114,38 @@ function onStreamEvent(ev: StreamEvent): void {
         const hit = last.tools.find((t) => t.id === ev.id)
         if (hit) {
           if (ev.summary) hit.summary = ev.summary
+        } else if (last.text.trim()) {
+          last.streaming = false
+          for (const t of last.tools) if (t.status === 'running') t.status = 'done'
+          c.messages.push({
+            id: `a-${Date.now()}-${c.messages.length}`,
+            role: 'assistant',
+            text: '',
+            model: last.model,
+            tools: [{ id: ev.id, name: ev.name, summary: ev.summary, status: 'running' }],
+            timestamp: Date.now(),
+            streaming: true
+          })
+          return
         } else {
           last.tools.push({ id: ev.id, name: ev.name, summary: ev.summary, status: 'running' })
         }
         return
       }
       case 'tool_done': {
-        const hit = ev.id ? last.tools?.find((t) => t.id === ev.id) : last.tools?.[last.tools.length - 1]
+        if (ev.id) {
+          for (let i = c.messages.length - 1; i >= 0; i--) {
+            const msg = c.messages[i]
+            if (msg.role === 'user') break
+            const hit = msg.tools?.find((t) => t.id === ev.id)
+            if (hit) {
+              hit.status = ev.isError ? 'error' : 'done'
+              return
+            }
+          }
+          return
+        }
+        const hit = last.tools?.[last.tools.length - 1]
         if (hit) hit.status = ev.isError ? 'error' : 'done'
         return
       }

@@ -857,5 +857,6 @@ export const EN: Record<string, string> = {
   "開發者補充指引": "Developer instructions",
   "回到底部": "Scroll to bottom",
   "正在執行 {0}…": "Running {0}…",
-  "思考中（{0} 行）…": "Thinking ({0} lines)…"
+  "思考中（{0} 行）…": "Thinking ({0} lines)…",
+  "對話已壓縮": "Conversation compacted"
 }

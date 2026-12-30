@@ -54,6 +54,8 @@ export interface ChatViewState {
   skillsLoaded: boolean
   /** 透過下拉選單或 `/model`、`/mode`、`/effort` 設定的單一對話覆寫值 */
   model: string
+  /** 使用者是否曾手動更改此對話的模型（含切回預設）。 */
+  modelTouched?: boolean
   mode: string
   effort: string
   orchestrator?: OrchestratorSelection
