@@ -9,6 +9,7 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp
 /** Claude API 單張圖片上限約 5 MB。 */
 const MAX_BYTES = 5 * 1024 * 1024
 const MAX_COUNT = 10
+const MAX_FILES = 20
 
 export function isImageFile(f: File): boolean {
   return IMAGE_TYPES.has(f.type)
@@ -51,6 +52,30 @@ export async function addImageFiles(key: string, files: File[]): Promise<number>
 export function removeAttachment(key: string, index: number): void {
   updateChat(key, (c) => {
     c.attachments.splice(index, 1)
+  })
+}
+
+/** 把拖放的一般檔案路徑加入輸入框的檔案附件列；回傳實際加入的個數。 */
+export function addFileAttachments(key: string, files: File[]): number {
+  const paths = files.map((f) => api.getPathForFile(f)).filter(Boolean)
+  if (!paths.length) return 0
+  let added = 0
+  updateChat(key, (c) => {
+    const seen = new Set(c.fileAttachments.map((p) => p.toLowerCase()))
+    for (const p of paths) {
+      if (c.fileAttachments.length >= MAX_FILES) break
+      if (seen.has(p.toLowerCase())) continue
+      seen.add(p.toLowerCase())
+      c.fileAttachments.push(p)
+      added++
+    }
+  })
+  return added
+}
+
+export function removeFileAttachment(key: string, index: number): void {
+  updateChat(key, (c) => {
+    c.fileAttachments.splice(index, 1)
   })
 }
 

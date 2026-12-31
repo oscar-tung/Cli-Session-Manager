@@ -52,8 +52,10 @@ function createChatState(
     attention: false,
     queued: '',
     queuedImages: [],
+    queuedFiles: [],
     draft: '',
     attachments: [],
+    fileAttachments: [],
     skills: [],
     skillsLoaded: false,
     model: opts.model ?? '',
@@ -254,12 +256,14 @@ export function setNewSessionProvider(p: ProviderId): void {
 /** 把排隊中的文字移回輸入框，放在已輸入內容的上方，以便編輯。 */
 export function restoreQueuedToComposer(key: string): boolean {
   const c = getChat(key)
-  if (!c?.queued && !c?.queuedImages.length) return false
+  if (!c?.queued && !c?.queuedImages.length && !c?.queuedFiles.length) return false
   updateChat(key, (d) => {
     if (d.queued) d.draft = d.draft.trim() ? `${d.queued}\n${d.draft}` : d.queued
     d.attachments = [...d.queuedImages, ...d.attachments]
+    d.fileAttachments = [...d.queuedFiles, ...d.fileAttachments]
     d.queued = ''
     d.queuedImages = []
+    d.queuedFiles = []
   })
   if (getState().activeKey === key) focusComposer(true)
   return true

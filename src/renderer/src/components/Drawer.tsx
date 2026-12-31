@@ -409,7 +409,8 @@ function SettingTextInput({
 const CTX_COLORS = ['#7aa2f7', '#bb9af7', '#7dcfff', '#9ece6a', '#e0af68', '#f7768e', '#73daca', '#ff9e64', '#c0caf5']
 
 function MarkdownView({ md }: { md: string }) {
-  const html = useMemo(() => (md ? renderMarkdown(md) : ''), [md])
+  const lang = useStore((s) => s.lang)
+  const html = useMemo(() => (md ? renderMarkdown(md) : ''), [md, lang])
   const onMdClick = (ev: React.MouseEvent) => {
     const target = ev.target as HTMLElement
     const link = target.closest<HTMLAnchorElement>('a[data-ext]')

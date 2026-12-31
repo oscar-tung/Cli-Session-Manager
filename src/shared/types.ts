@@ -250,6 +250,8 @@ export interface ChatMessage {
   /** 使用者訊息附帶的圖片（data URL）；從紀錄載入時只記數量。 */
   images?: string[]
   imageCount?: number
+  /** 使用者訊息附帶或開頭提及的檔案路徑。 */
+  files?: string[]
   streaming?: boolean
   isError?: boolean
 }

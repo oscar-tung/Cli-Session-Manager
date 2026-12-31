@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
+import { extractLeadingFileRefs } from '../../shared/fileRefs'
 import { t } from '../../shared/i18n'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
 import { claudeDesktopSessionRoots, claudeDir } from '../cliPaths'
@@ -135,15 +136,12 @@ function stripPastedContentTags(text: string): string {
   return text.replace(/<pasted_content(?:\s+[^>]*)?>\r?\n?([\s\S]*?)\r?\n?<\/pasted_content(?:\s+[^>]*)?>/g, '$1')
 }
 
+function stripSystemReminders(text: string): string {
+  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, '')
+}
+
 function userText(content: unknown): string | undefined {
-  let text: string | undefined
-  if (typeof content === 'string') text = content
-  else if (Array.isArray(content)) {
-    const part = content.find((p: any) => p?.type === 'text' && typeof p.text === 'string')
-    text = (part as any)?.text
-  }
-  if (!text) return
-  text = stripPastedContentTags(text).trim()
+  const text = stripPastedContentTags(stripSystemReminders(rawClaudeUserText(content))).trim()
   if (!text || text.startsWith('<') || text.startsWith('Caveat:')) return
   return text
 }
@@ -253,7 +251,18 @@ export async function loadClaudeTranscript(
   const raw = await fs.readFile(targetFile, 'utf8')
   const messages: ChatMessage[] = []
   const msgByApiId = new Map<string, ChatMessage>()
+  const userByUuid = new Map<string, ChatMessage>()
   let cwd: string | undefined
+
+  const appendUserFile = (msg: ChatMessage, filePath: string) => {
+    const clean = filePath.trim()
+    if (!clean) return
+    if (!msg.files) msg.files = []
+    const lower = clean.toLowerCase()
+    if (!msg.files.some((x) => x.toLowerCase() === lower)) {
+      msg.files.push(clean)
+    }
+  }
 
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim()
@@ -266,6 +275,12 @@ export async function loadClaudeTranscript(
     }
     if (!cwd && typeof o.cwd === 'string') cwd = o.cwd
     if (o.isSidechain || o.isMeta || o.isCompactSummary || o.isVisibleInTranscriptOnly) continue
+
+    if (o.type === 'attachment' && o.attachment?.type === 'file' && typeof o.attachment?.filename === 'string') {
+      const parentMsg = typeof o.parentUuid === 'string' ? userByUuid.get(o.parentUuid) : undefined
+      if (parentMsg) appendUserFile(parentMsg, o.attachment.filename)
+      continue
+    }
 
     const ts = o.timestamp ? new Date(o.timestamp).getTime() : undefined
 
@@ -310,7 +325,7 @@ export async function loadClaudeTranscript(
         }
         continue
       }
-      const rawText = rawClaudeUserText(content)
+      const rawText = stripSystemReminders(rawClaudeUserText(content)).trim()
       if (rawText.startsWith('<task-notification>')) {
         const summary = rawText.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim()
         if (summary) {
@@ -336,16 +351,20 @@ export async function loadClaudeTranscript(
         continue
       }
       const txt = extractClaudeUserText(content)
+      const parsed = txt ? extractLeadingFileRefs(txt) : { files: [], text: '' }
       const imageCount = Array.isArray(content) ? content.filter((p: any) => p?.type === 'image').length : 0
-      if (!txt && !imageCount) continue
-      messages.push({
+      if (!parsed.text && parsed.files.length === 0 && !imageCount) continue
+      const userMsg: ChatMessage = {
         id: o.uuid || `u-${messages.length}`,
         checkpointId: typeof o.uuid === 'string' && UUID.test(o.uuid) ? o.uuid : undefined,
         role: 'user',
-        text: txt ?? '',
+        text: parsed.text,
+        files: parsed.files.length ? parsed.files : undefined,
         imageCount: imageCount || undefined,
         timestamp: ts
-      })
+      }
+      messages.push(userMsg)
+      if (typeof o.uuid === 'string') userByUuid.set(o.uuid, userMsg)
     } else if (o.type === 'assistant' && o.message?.role === 'assistant') {
       const apiId: string = o.message.id || o.uuid || `a-${messages.length}`
       const lineCheckpoint = typeof o.uuid === 'string' && UUID.test(o.uuid) ? o.uuid : undefined
@@ -389,7 +408,9 @@ export async function loadClaudeTranscript(
     }
   }
 
-  const cleaned = messages.filter((m) => m.role === 'user' || m.text.trim() || (m.tools && m.tools.length > 0))
+  const cleaned = messages.filter(
+    (m) => m.role === 'user' || m.text.trim() || (m.files && m.files.length > 0) || (m.tools && m.tools.length > 0)
+  )
   return { messages: cleaned, cwd }
 }
 
@@ -406,7 +427,7 @@ function rawClaudeUserText(content: unknown): string {
 }
 
 function extractClaudeUserText(content: unknown): string | undefined {
-  const text = rawClaudeUserText(content)
+  const text = stripSystemReminders(rawClaudeUserText(content)).trim()
   if (
     !text ||
     text.startsWith('<local-command') ||

@@ -858,5 +858,13 @@ export const EN: Record<string, string> = {
   "回到底部": "Scroll to bottom",
   "正在執行 {0}…": "Running {0}…",
   "思考中（{0} 行）…": "Thinking ({0} lines)…",
-  "對話已壓縮": "Conversation compacted"
+  "對話已壓縮": "Conversation compacted",
+  "{0}（點擊開啟）": "{0} (click to open)",
+  "移除檔案": "Remove file",
+  "放開滑鼠：圖片與檔案會附加到訊息": "Drop: images and files are attached to your message",
+  "輸入 / 選用指令與 Skills · @ 提及檔案 · 貼上或拖曳圖片與檔案": "Type / for commands and skills · @ to mention files · paste or drop images and files",
+  "{0} 個檔案": "{0} file(s)",
+  "{0}（+{1} 個檔案）": "{0} (+{1} file(s))",
+  "{0}（+{1} 張圖片、{2} 個檔案）": "{0} (+{1} image(s), {2} file(s))",
+  "{0} 張圖片、{1} 個檔案": "{0} image(s), {1} file(s)"
 }

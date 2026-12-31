@@ -1,4 +1,5 @@
 /** 送出 prompt、CLI 風格的排隊，以及在 App 內處理的 slash 指令。 */
+import { formatFileRef } from '../../../shared/fileRefs'
 import { isImmediateCliCommand, resolveCliCommand } from '../../../shared/cliCommands'
 import { providerName } from '../../../shared/providers'
 import type {
@@ -10,7 +11,7 @@ import type {
 } from '../../../shared/types'
 import { api } from '../lib/api'
 import { composerElement, focusComposer } from '../lib/composer'
-import { findCurrentModelOption, resolveOrchSelection } from '../lib/util'
+import { basename, findCurrentModelOption, resolveOrchSelection } from '../lib/util'
 import {
   chatModeOverride,
   closeDrawer,
@@ -508,9 +509,14 @@ async function tryHandleLocalSlashCommand(c: ChatViewState, prompt: string): Pro
         return true
       }
       const md = c.messages
-        .map((x) =>
-          x.role === 'user' ? `## User\n\n${x.text}` : x.role === 'assistant' ? `## Assistant\n\n${x.text}` : `> ${x.text}`
-        )
+        .map((x) => {
+          if (x.role === 'user') {
+            const fileLines = x.files?.length ? x.files.map((f) => `- ${f}`).join('\n') : ''
+            const body = [fileLines, x.text].filter(Boolean).join('\n\n')
+            return `## User\n\n${body}`
+          }
+          return x.role === 'assistant' ? `## Assistant\n\n${x.text}` : `> ${x.text}`
+        })
         .join('\n\n---\n\n')
       if (arg) {
         try {
@@ -674,12 +680,13 @@ async function dispatchPromptToChat(
   rawPrompt: string,
   images: string[] = [],
   overrideModel?: string,
-  codexReviewTarget?: CodexReviewTarget
+  codexReviewTarget?: CodexReviewTarget,
+  files: string[] = []
 ): Promise<boolean> {
   const c = getChat(key)
   if (!c || !isInstalled(getState(), c.provider)) return false
   const prompt = rawPrompt.trim().replace(/^／/, '/')
-  if (!prompt && images.length === 0) return false
+  if (!prompt && images.length === 0 && files.length === 0) return false
 
   if (!codexReviewTarget && prompt.startsWith('/') && (await tryHandleLocalSlashCommand(c, prompt))) return false
 
@@ -688,6 +695,7 @@ async function dispatchPromptToChat(
     updateChat(key, (d) => {
       if (prompt) d.queued = d.queued ? `${d.queued}\n${prompt}` : prompt
       d.queuedImages.push(...images)
+      d.queuedFiles.push(...files)
     })
     return true
   }
@@ -695,11 +703,14 @@ async function dispatchPromptToChat(
   const now = Date.now()
   const assistantId = `a-${now}`
   updateChat(key, (d) => {
-    if (d.title === t('新對話')) d.title = (prompt || t('圖片')).replace(/\s+/g, ' ').slice(0, 80)
+    if (d.title === t('新對話')) {
+      d.title = (prompt || (files.length ? basename(files[0]) : t('圖片'))).replace(/\s+/g, ' ').slice(0, 80)
+    }
     d.messages.push({
       id: `u-${now}`,
       role: 'user',
       text: prompt,
+      files: files.length ? [...files] : undefined,
       images: images.length ? images : undefined,
       timestamp: now
     })
@@ -742,11 +753,15 @@ async function dispatchPromptToChat(
     chat.provider === 'claude' || chat.provider === 'agy' ? defaultModeFor(s, chat.provider) : ''
   const mode = modeOverride || (fallbackMode && fallbackMode !== 'default' ? fallbackMode : undefined)
 
+  const cliPrompt = files.length
+    ? [...files.map(formatFileRef), ...(prompt ? [prompt] : [])].join('\n')
+    : prompt
+
   try {
     await api.sendPrompt({
       key,
       provider: chat.provider,
-      prompt,
+      prompt: cliPrompt,
       images: images.length ? images.map(toAttachment).filter((a): a is ImageAttachment => a !== null) : undefined,
       resumeId: chat.sessionId,
       newSessionId: chat.sessionId ? undefined : chat.newSessionId,
@@ -780,7 +795,8 @@ export async function sendCurrentPrompt(overrideText?: string): Promise<void> {
   if (!c || !isInstalled(s, c.provider)) return
   const raw = (overrideText ?? c.draft).trim()
   const images = overrideText === undefined ? c.attachments : []
-  if (!raw && images.length === 0) return
+  const files = overrideText === undefined ? c.fileAttachments : []
+  if (!raw && images.length === 0 && files.length === 0) return
   const prompt = raw.replace(/^／/, '/')
 
   hideSlashMenu()
@@ -788,13 +804,15 @@ export async function sendCurrentPrompt(overrideText?: string): Promise<void> {
   updateChat(c.key, (d, s) => {
     d.draft = ''
     d.attachments = []
+    d.fileAttachments = []
     s.mention = null
   })
-  const used = await dispatchPromptToChat(c.key, prompt, images)
-  // 在 App 內處理的指令不會用到圖片，放回輸入框
-  if (!used && images.length) {
+  const used = await dispatchPromptToChat(c.key, prompt, images, undefined, undefined, files)
+  // 在 App 內處理的指令不會用到圖片或檔案，放回輸入框
+  if (!used && (images.length || files.length)) {
     updateChat(c.key, (d) => {
       d.attachments = [...images, ...d.attachments]
+      d.fileAttachments = [...files, ...d.fileAttachments]
     })
   }
 }
@@ -802,14 +820,16 @@ export async function sendCurrentPrompt(overrideText?: string): Promise<void> {
 /** 把上次回覆期間排隊的所有內容合併成一個 prompt 送出（回覆結束時呼叫）。 */
 export function sendQueuedPrompt(key: string): void {
   const c = getChat(key)
-  if (!c || c.running || (!c.queued && !c.queuedImages.length)) return
+  if (!c || c.running || (!c.queued && !c.queuedImages.length && !c.queuedFiles.length)) return
   const text = c.queued
   const images = c.queuedImages
+  const files = c.queuedFiles
   updateChat(key, (d) => {
     d.queued = ''
     d.queuedImages = []
+    d.queuedFiles = []
   })
-  void dispatchPromptToChat(key, text, images)
+  void dispatchPromptToChat(key, text, images, undefined, undefined, files)
 }
 
 // ---------------------------------------------------------------- slash 選單

@@ -362,8 +362,9 @@ function registerIpc() {
   ipcMain.handle('shell:openPath', async (_e, targetPath: string, cwd?: string) => {
     const clean = String(targetPath || '').trim()
     if (!clean || /[\r\n\0]/.test(clean)) return t('無效的路徑')
+    const expanded = /^~[\\/]/.test(clean) ? join(homedir(), clean.slice(2)) : clean
     const baseDir = cwd && existsSync(cwd) ? cwd : homedir()
-    const target = isAbsolute(clean) ? clean : resolve(baseDir, clean)
+    const target = isAbsolute(expanded) ? expanded : resolve(baseDir, expanded)
     if (!existsSync(target)) return t('找不到檔案或資料夾：{0}', target)
     return shell.openPath(target)
   })

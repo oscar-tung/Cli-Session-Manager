@@ -1,8 +1,10 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { extractLeadingFileRefs, fileExtBadge } from '../../../shared/fileRefs'
 import type { ChatMessage, ToolCallItem } from '../../../shared/types'
 import { api } from '../lib/api'
 import { injectStreamCursor, renderMarkdown, splitMarkdownBlocks } from '../lib/markdown'
-import { selectActiveChat, useStore } from '../store'
+import { basename, shortPath } from '../lib/util'
+import { getState, selectActiveChat, showToast, useStore } from '../store'
 import { t } from '../../../shared/i18n'
 
 /** 距離底部多少 px 以內時，清單會持續跟隨新輸出。 */
@@ -10,6 +12,7 @@ const STICK_PX = 90
 
 export function MessageList() {
   const chatKey = useStore((s) => s.activeKey)
+  const lang = useStore((s) => s.lang)
   const loaded = useStore((s) => selectActiveChat(s)?.loaded ?? false)
   const messages = useStore((s) => selectActiveChat(s)?.messages)
   const running = useStore((s) => selectActiveChat(s)?.running ?? false)
@@ -130,7 +133,7 @@ export function MessageList() {
   if (!loaded) body = <div className="chat-empty-hint">{t('載入對話紀錄中…')}</div>
   else if (!messages || messages.length === 0)
     body = <div className="chat-empty-hint">{t('❯ 輸入訊息開始對話，或輸入 / 查看指令與 Skills（/model · /mode · /effort · /compact）')}</div>
-  else body = messages.map((m) => <MessageRow key={m.id} m={m} />)
+  else body = messages.map((m) => <MessageRow key={m.id} m={m} lang={lang} />)
 
   return (
     <div className="messages-shell">
@@ -165,8 +168,24 @@ export function MessageList() {
   )
 }
 
-const MessageRow = memo(function MessageRow({ m }: { m: ChatMessage }) {
+const MessageRow = memo(function MessageRow({ m, lang }: { m: ChatMessage; lang: string }) {
   if (m.role === 'user') {
+    const parsed = m.text ? extractLeadingFileRefs(m.text) : { files: [], text: '' }
+    const files: string[] = []
+    const seen = new Set<string>()
+    for (const f of [...(m.files ?? []), ...parsed.files]) {
+      const lower = f.toLowerCase()
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      files.push(f)
+    }
+    const bodyText = parsed.text
+    const openFile = async (fp: string) => {
+      const cwd = selectActiveChat(getState())?.cwd
+      const err = await api.openPath(fp, cwd)
+      if (err) showToast(err, true)
+    }
+
     return (
       <div className="cli-user">
         <span className="prompt-glyph">❯</span>
@@ -179,7 +198,23 @@ const MessageRow = memo(function MessageRow({ m }: { m: ChatMessage }) {
             </div>
           )}
           {!m.images?.length && m.imageCount ? <div className="prompt-image-count">🖼 {m.imageCount}{t(' 張圖片')}</div> : null}
-          {m.text && <div className="prompt-text">{m.text}</div>}
+          {files.length > 0 && (
+            <div className="prompt-files">
+              {files.map((fp) => (
+                <button
+                  key={fp}
+                  type="button"
+                  className="file-chip"
+                  title={t('{0}（點擊開啟）', shortPath(fp))}
+                  onClick={() => void openFile(fp)}
+                >
+                  <span className="file-chip-ext">{fileExtBadge(fp)}</span>
+                  <span className="file-chip-name">{basename(fp)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {bodyText && <div className="prompt-text">{bodyText}</div>}
         </div>
       </div>
     )
@@ -194,7 +229,7 @@ const MessageRow = memo(function MessageRow({ m }: { m: ChatMessage }) {
       </div>
     )
   }
-  return <AssistantMessage m={m} />
+  return <AssistantMessage m={m} lang={lang} />
 })
 
 // ---------------------------------------------------------------- assistant 回合
@@ -275,12 +310,12 @@ function useRevealedText(m: ChatMessage): { text: string; draining: boolean } {
   return { text: m.text.slice(0, shown), draining: shown < m.text.length }
 }
 
-const StableMarkdownBlock = memo(function StableMarkdownBlock({ src }: { src: string }) {
-  const html = useMemo(() => renderMarkdown(src, false), [src])
+const StableMarkdownBlock = memo(function StableMarkdownBlock({ src, lang }: { src: string; lang: string }) {
+  const html = useMemo(() => renderMarkdown(src, false), [src, lang])
   return <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: html }} />
 })
 
-function AssistantMessage({ m }: { m: ChatMessage }) {
+function AssistantMessage({ m, lang }: { m: ChatMessage; lang: string }) {
   const { text, draining } = useRevealedText(m)
   const isLive = Boolean(m.streaming || draining)
   const showCursor = Boolean(isLive && text.length > 0)
@@ -293,13 +328,13 @@ function AssistantMessage({ m }: { m: ChatMessage }) {
   const finalHtml = useMemo(() => {
     if (isLive || !text) return ''
     return renderMarkdown(text, false)
-  }, [isLive, text])
+  }, [isLive, text, lang])
 
   const tailHtml = useMemo(() => {
     if (!blocks || !blocks.tail) return ''
     const body = renderMarkdown(blocks.tail, true)
     return showCursor ? injectStreamCursor(body) : body
-  }, [blocks, showCursor])
+  }, [blocks, showCursor, lang])
 
   const runningTool = m.tools?.find((x) => x.status === 'running')
   const thinkingLines = m.thinking ? m.thinking.split('\n').length : 0
@@ -324,7 +359,7 @@ function AssistantMessage({ m }: { m: ChatMessage }) {
             {isLive && blocks ? (
               <div className="cli-response-body md-body">
                 {blocks.stable.map((blk, idx) => (
-                  <StableMarkdownBlock key={idx} src={blk} />
+                  <StableMarkdownBlock key={idx} src={blk} lang={lang} />
                 ))}
                 {tailHtml && <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: tailHtml }} />}
               </div>

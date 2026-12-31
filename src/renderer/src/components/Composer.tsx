@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { fileExtBadge } from '../../../shared/fileRefs'
 import { providerName } from '../../../shared/providers'
 import { replyPermission, setChatOption, stopChat } from '../actions/chat'
 import { openModeDrawer, openOrchDrawer } from '../actions/drawer'
-import { addImageFiles, removeAttachment } from '../actions/attachments'
+import { addImageFiles, removeAttachment, removeFileAttachment } from '../actions/attachments'
 import { applyMention, closeMention, updateMention } from '../actions/mention'
 import { applySlashCandidate, handleComposerKeydown, sendCurrentPrompt, visibleSlashItems } from '../actions/send'
 import { registerComposer } from '../lib/composer'
-import { findCurrentModelOption, formatOrchSummary, modeKind, resolveOrchSelection } from '../lib/util'
+import { basename, findCurrentModelOption, formatOrchSummary, modeKind, resolveOrchSelection, shortPath } from '../lib/util'
 import {
   clearToast,
   closeDrawer,
@@ -59,10 +60,11 @@ function useSlashItems() {
   const effort = useStore((s) => selectActiveChat(s)?.effort)
   const provider = useStore((s) => selectActiveChat(s)?.provider)
   const hidden = useStore((s) => s.slashHidden)
+  const lang = useStore((s) => s.lang)
   const cap = useStore((s) => (provider ? s.capabilities[provider] : undefined))
   return useMemo(
     () => visibleSlashItems(getState()),
-    [draft, skills, model, mode, effort, hidden, cap]
+    [draft, skills, model, mode, effort, hidden, cap, lang]
   )
 }
 
@@ -169,11 +171,25 @@ function PermissionCard() {
 function QueueBar() {
   const queued = useStore((s) => selectActiveChat(s)?.queued ?? '')
   const imgCount = useStore((s) => selectActiveChat(s)?.queuedImages.length ?? 0)
-  const hasQueue = Boolean(queued || imgCount > 0)
-  const summary =
-    queued && imgCount > 0
-      ? t('{0}（+{1} 張圖片）', queued, imgCount)
-      : queued || t('{0} 張圖片', imgCount)
+  const fileCount = useStore((s) => selectActiveChat(s)?.queuedFiles.length ?? 0)
+  const hasQueue = Boolean(queued || imgCount > 0 || fileCount > 0)
+  const attachSummary =
+    imgCount > 0 && fileCount > 0
+      ? t('{0} 張圖片、{1} 個檔案', imgCount, fileCount)
+      : imgCount > 0
+        ? t('{0} 張圖片', imgCount)
+        : fileCount > 0
+          ? t('{0} 個檔案', fileCount)
+          : ''
+  const summary = !queued
+    ? attachSummary
+    : imgCount > 0 && fileCount > 0
+      ? t('{0}（+{1} 張圖片、{2} 個檔案）', queued, imgCount, fileCount)
+      : imgCount > 0
+        ? t('{0}（+{1} 張圖片）', queued, imgCount)
+        : fileCount > 0
+          ? t('{0}（+{1} 個檔案）', queued, fileCount)
+          : queued
   return (
     <div id="queue-bar" className="queue-bar" hidden={!hasQueue}>
       {hasQueue && (
@@ -194,6 +210,7 @@ function ComposerCard() {
   const draft = useStore((s) => selectActiveChat(s)?.draft ?? '')
   const running = useStore((s) => selectActiveChat(s)?.running ?? false)
   const attachments = useStore((s) => selectActiveChat(s)?.attachments)
+  const fileAttachments = useStore((s) => selectActiveChat(s)?.fileAttachments)
   const installed = useStore((s) => (provider ? isInstalled(s, provider) : false))
   const slashItems = useSlashItems()
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -235,7 +252,7 @@ function ComposerCard() {
         inputRef.current?.focus()
       }}
     >
-      <AttachmentStrip chatKey={key} attachments={attachments ?? []} />
+      <AttachmentStrip chatKey={key} attachments={attachments ?? []} files={fileAttachments ?? []} />
       <textarea
         id="composer-input"
         ref={inputRef}
@@ -281,15 +298,24 @@ function ComposerCard() {
   )
 }
 
-/** 輸入框上方的圖片縮圖，點 × 移除。 */
-function AttachmentStrip({ chatKey, attachments }: { chatKey: string; attachments: string[] }) {
-  if (attachments.length === 0) return null
+/** 輸入框上方的圖片縮圖與檔案卡片，點 × 移除。 */
+function AttachmentStrip({ chatKey, attachments, files }: { chatKey: string; attachments: string[]; files: string[] }) {
+  if (attachments.length === 0 && files.length === 0) return null
   return (
     <div id="attachments" className="attachments">
       {attachments.map((url, idx) => (
-        <div key={idx} className="attach-thumb">
+        <div key={`img-${idx}`} className="attach-thumb">
           <img src={url} alt={t('圖片 {0}', idx + 1)} />
           <button type="button" className="attach-x" title={t('移除圖片')} onClick={() => removeAttachment(chatKey, idx)}>
+            ×
+          </button>
+        </div>
+      ))}
+      {files.map((fp, idx) => (
+        <div key={fp} className="attach-file" title={shortPath(fp)}>
+          <span className="file-chip-ext">{fileExtBadge(fp)}</span>
+          <span className="file-chip-name">{basename(fp)}</span>
+          <button type="button" className="attach-file-x" title={t('移除檔案')} onClick={() => removeFileAttachment(chatKey, idx)}>
             ×
           </button>
         </div>

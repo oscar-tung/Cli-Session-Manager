@@ -24,7 +24,7 @@ import type {
   UsageInfo
 } from '../../shared/types'
 import { api } from './lib/api'
-import { t } from '../../shared/i18n'
+import { getLang, t, type Lang } from '../../shared/i18n'
 
 // ---------------------------------------------------------------- 型別
 export interface ChatViewState {
@@ -46,10 +46,14 @@ export interface ChatViewState {
   queued: string
   /** 排隊訊息附帶的圖片（data URL）。 */
   queuedImages: string[]
+  /** 排隊訊息附帶的檔案路徑。 */
+  queuedFiles: string[]
   /** 此對話的輸入框文字。 */
   draft: string
   /** 輸入框中待送出的圖片（data URL）。 */
   attachments: string[]
+  /** 輸入框中待送出的檔案路徑。 */
+  fileAttachments: string[]
   skills: SlashSkill[]
   skillsLoaded: boolean
   /** 透過下拉選單或 `/model`、`/mode`、`/effort` 設定的單一對話覆寫值 */
@@ -166,6 +170,7 @@ export interface ConfirmOptions {
 }
 
 export interface AppState {
+  lang: Lang
   /** 新對話使用的 CLI，也是側欄選單在單一 CLI 檢視時選到的那個。 */
   provider: ProviderId
   view: ListView
@@ -217,6 +222,7 @@ const perProvider = <T,>(v: T): Record<ProviderId, T> => ({ claude: v, agy: v, c
 // ---------------------------------------------------------------- store
 export const useStore = create<AppState>()(
   immer(() => ({
+    lang: getLang(),
     provider: (localStorage.getItem('provider') as ProviderId) || 'claude',
     view: (localStorage.getItem('view') as ListView) || 'all',
     groupMode: (localStorage.getItem('groupMode') as GroupMode) || 'time',

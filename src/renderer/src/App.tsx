@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react'
-import { getLang } from '../../shared/i18n'
 import { ALL_PROVIDERS } from '../../shared/providers'
 import { ensureCapabilities } from './actions/capabilities'
 import { installGlobalKeys } from './actions/keys'
@@ -29,6 +28,7 @@ export function App() {
 function useAppEffects(): void {
   const provider = useStore((s) => s.provider)
   const fontSize = useStore((s) => s.chatFontSize)
+  const lang = useStore((s) => s.lang)
 
   // 強調色跟隨所選的 AI。
   useEffect(() => {
@@ -36,8 +36,8 @@ function useAppEffects(): void {
   }, [provider])
 
   useEffect(() => {
-    document.documentElement.lang = getLang()
-  }, [])
+    document.documentElement.lang = lang
+  }, [lang])
 
   useEffect(() => {
     document.documentElement.style.setProperty('--chat-fs', `${fontSize}px`)

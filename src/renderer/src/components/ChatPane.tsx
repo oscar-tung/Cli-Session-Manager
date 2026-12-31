@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { addImageFiles, insertDroppedPaths, isImageFile } from '../actions/attachments'
+import { addFileAttachments, addImageFiles, isImageFile } from '../actions/attachments'
 import { closeDrawer, getState, isInstalled, selectActiveChat, useStore } from '../store'
 import { ComposerArea } from './Composer'
 import { Header } from './Header'
@@ -16,7 +16,7 @@ export function MainPane() {
         <div className="empty-inner">
           <h2>CLI Session Manager</h2>
           <p>{t('從左側點選一個 session 瀏覽並繼續對話，或按「＋ 新 session」開始。')}</p>
-          <p className="hint">{t('輸入 / 選用指令與 Skills · @ 提及檔案 · 貼上或拖曳圖片 · 拖曳檔案帶入路徑')}</p>
+          <p className="hint">{t('輸入 / 選用指令與 Skills · @ 提及檔案 · 貼上或拖曳圖片與檔案')}</p>
         </div>
       </div>
     </main>
@@ -59,15 +59,17 @@ function ChatPane() {
         ev.preventDefault()
         const files = Array.from(ev.dataTransfer.files)
         const key = getState().activeKey
-        // 圖片變成附件，其他檔案插入路徑
-        if (key) void addImageFiles(key, files.filter(isImageFile))
-        insertDroppedPaths(files.filter((f) => !isImageFile(f)))
+        // 圖片與一般檔案皆附加到輸入框的附件列
+        if (key) {
+          void addImageFiles(key, files.filter(isImageFile))
+          addFileAttachments(key, files.filter((f) => !isImageFile(f)))
+        }
       }}
     >
       <MessageList />
       <ComposerArea />
       <div id="drop-overlay" hidden={!dragging}>
-        <div className="drop-box">{t('放開滑鼠：圖片會附加到訊息，其他檔案插入路徑')}</div>
+        <div className="drop-box">{t('放開滑鼠：圖片與檔案會附加到訊息')}</div>
       </div>
     </section>
   )

@@ -47,7 +47,7 @@ import {
   type ListView
 } from '../store'
 import { CloseIcon, StopIcon, TrashIcon } from './icons'
-import { getLang, t } from '../../../shared/i18n'
+import { t } from '../../../shared/i18n'
 
 export function Sidebar() {
   return (
@@ -144,6 +144,7 @@ function ProviderSwitcher() {
 // ---------------------------------------------------------------- 工具列 / 搜尋 / 批次操作列
 function Toolbar() {
   const view = useStore((s) => s.view)
+  const lang = useStore((s) => s.lang)
   const installed = useStore((s) => (s.view === 'all' ? ALL_PROVIDERS.some((p) => isInstalled(s, p)) : isInstalled(s, s.view)))
   const notifyEnabled = useStore((s) => s.notifyEnabled)
   return (
@@ -188,10 +189,10 @@ function Toolbar() {
       <button
         id="btn-lang"
         className="btn icon lang-btn"
-        title={getLang() === 'en' ? '介面語言：切換成繁體中文' : 'Language: switch to English'}
+        title={lang === 'en' ? '介面語言：切換成繁體中文' : 'Language: switch to English'}
         onClick={() => void switchLanguage()}
       >
-        {getLang() === 'en' ? '中' : 'EN'}
+        {lang === 'en' ? '中' : 'EN'}
       </button>
     </div>
   )
@@ -342,6 +343,7 @@ function StateBadge({ flags }: { flags: string }) {
 
 function SessionList() {
   const view = useStore((s) => s.view)
+  const lang = useStore((s) => s.lang)
   const sessions = useStore((s) => s.sessions)
   const filter = useStore((s) => s.filter)
   const groupMode = useStore((s) => s.groupMode)
@@ -374,7 +376,7 @@ function SessionList() {
 
   const visible = useMemo(() => visibleSessions(getState()), [sessions, view, filter])
   const byTime = groupMode === 'time'
-  const groups = useMemo(() => groupSessions(visible, view, byTime), [visible, view, byTime])
+  const groups = useMemo(() => groupSessions(visible, view, byTime), [visible, view, byTime, lang])
   const showProvider = view === 'all'
   const notInstalled = Boolean(status && !status.installed)
 
@@ -448,6 +450,7 @@ function SessionList() {
                 checked={selectedIds.includes(s.id)}
                 meta={parts.join(' · ')}
                 showProvider={showProvider}
+                lang={lang}
               />
             )
           })}
@@ -505,6 +508,7 @@ const SessionItem = memo(function SessionItem(props: {
   checked: boolean
   meta: string
   showProvider: boolean
+  lang: string
 }) {
   const { session: s, chatKey, flags, active, selectMode, checked, meta, showProvider } = props
   const running = flags.includes('r')
