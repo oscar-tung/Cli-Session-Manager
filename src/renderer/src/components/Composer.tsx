@@ -20,6 +20,7 @@ import {
   useStore
 } from '../store'
 import { Drawer } from './Drawer'
+import { SendIcon } from './icons'
 import { t } from '../../../shared/i18n'
 
 /** 停靠在對話底部的所有元素：toast、面板、slash 選單、權限卡片、排隊列、輸入框。 */
@@ -288,9 +289,10 @@ function ComposerCard() {
             className="btn primary send-btn"
             disabled={!installed}
             title={running ? t('排隊：目前回覆結束後一起送出 (Enter)') : t('送出 (Enter)')}
+            aria-label={running ? t('排隊：目前回覆結束後一起送出 (Enter)') : t('送出 (Enter)')}
             onClick={() => void sendCurrentPrompt()}
           >
-            {running ? t('排隊 ↵') : t('送出 ↵')}
+            <SendIcon />
           </button>
         </div>
       </div>

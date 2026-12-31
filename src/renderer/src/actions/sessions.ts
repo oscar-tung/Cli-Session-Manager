@@ -18,8 +18,12 @@ import { forgetChat, openSession, showChat, stopChat } from './chat'
 import { locale, t } from '../../../shared/i18n'
 
 export async function detectClis(force = false): Promise<void> {
+  // 模型能力探測（agy / opencode 等）較耗時，改為背景預熱，不阻塞版本檢測與 session 列表載入
+  for (const p of ALL_PROVIDERS) {
+    void ensureCapabilities(p, force).catch(() => {})
+  }
   try {
-    const [res] = await Promise.all([api.checkClis(force), ...ALL_PROVIDERS.map((p) => ensureCapabilities(p, force))])
+    const res = await api.checkClis(force)
     mutate((s) => {
       Object.assign(s.cliStatuses, res)
     })
@@ -48,10 +52,6 @@ const refreshSeq: Partial<Record<ProviderId, number>> = {}
 
 async function refreshOne(p: ProviderId, quiet: boolean): Promise<void> {
   const seq = (refreshSeq[p] = (refreshSeq[p] ?? 0) + 1)
-  {
-    const s = getState()
-    if (!s.cliStatuses[p] || !s.capabilities[p]) await detectClis(false)
-  }
   const setList = (list: SessionInfo[]) => {
     if (refreshSeq[p] !== seq) return
     mutate((s) => {
@@ -60,19 +60,19 @@ async function refreshOne(p: ProviderId, quiet: boolean): Promise<void> {
     })
   }
 
-  const st = getState().cliStatuses[p]
-  if (st && !st.installed) {
-    setList(await api.listSessions(p).catch(() => []))
-    if (refreshSeq[p] === seq && p === getState().view) setStatus(t('{0} 尚未安裝', providerName(p)))
-    return
-  }
-
   if (!quiet) setStatus(t('載入中…'))
   try {
     const list = await api.listSessions(p)
     if (refreshSeq[p] !== seq) return
     setList(list)
-    if (!quiet || p === getState().view) setStatus(t('{0} 個 session · 更新於 {1}', list.length, new Date().toLocaleTimeString(locale())))
+    if (!quiet || p === getState().view) {
+      const st = getState().cliStatuses[p]
+      if (st && !st.installed && list.length === 0) {
+        setStatus(t('{0} 尚未安裝', providerName(p)))
+      } else {
+        setStatus(t('{0} 個 session · 更新於 {1}', list.length, new Date().toLocaleTimeString(locale())))
+      }
+    }
   } catch (e: any) {
     if (refreshSeq[p] !== seq) return
     mutate((s) => {

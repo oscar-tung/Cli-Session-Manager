@@ -180,7 +180,7 @@ function Toolbar() {
         className="btn icon"
         title={t('重新整理與重新檢測 CLI')}
         onClick={async () => {
-          await detectClis(true)
+          void detectClis(true)
           await refresh()
         }}
       >

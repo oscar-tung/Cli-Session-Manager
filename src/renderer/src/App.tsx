@@ -47,7 +47,7 @@ function useAppEffects(): void {
     registerStreamHandlers()
     const removeKeys = installGlobalKeys()
     void (async () => {
-      await detectClis(false)
+      void detectClis(false)
       await refresh()
       // 只在啟動時檢查一次新版本，放在 session 清單之後，避免拖慢首次載入。
       void checkForUpdate()

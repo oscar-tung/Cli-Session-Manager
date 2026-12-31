@@ -28,25 +28,27 @@ async function runAgy(args: string[]): Promise<string | null> {
 export async function listAgySessions(knownCwd: Record<string, string>): Promise<SessionInfo[]> {
   const out = await runAgy(['conversations', 'list', '--limit', '0', '--sort', 'age'])
   if (out === null) return []
-  const sessions: SessionInfo[] = []
+  const rows: Array<{ id: string; size: string; unit: string; modified: string; title: string }> = []
   for (const raw of out.split(/\r?\n/)) {
     const m = ROW.exec(raw.trim())
     if (!m) continue
     const [, id, size, unit, modified, , title] = m
-    const t = title.trim()
-    let cwd: string | undefined = knownCwd[id]
-    if (!cwd) {
-      cwd = await sniffAgyCwd(id)
-    }
-    sessions.push({
-      id,
-      provider: 'agy',
-      title: !t || t === '(untitled)' ? '(untitled)' : t,
-      cwd,
-      updatedAt: new Date(modified.replace(' ', 'T')).getTime(),
-      sizeBytes: Math.round(parseFloat(size) * (UNIT[unit.toUpperCase()] ?? 1))
-    })
+    rows.push({ id, size, unit, modified, title })
   }
+  const sessions = await Promise.all(
+    rows.map(async ({ id, size, unit, modified, title }): Promise<SessionInfo> => {
+      const t = title.trim()
+      const cwd = knownCwd[id] || (await sniffAgyCwd(id))
+      return {
+        id,
+        provider: 'agy',
+        title: !t || t === '(untitled)' ? '(untitled)' : t,
+        cwd,
+        updatedAt: new Date(modified.replace(' ', 'T')).getTime(),
+        sizeBytes: Math.round(parseFloat(size) * (UNIT[unit.toUpperCase()] ?? 1))
+      }
+    })
+  )
   return sessions.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 

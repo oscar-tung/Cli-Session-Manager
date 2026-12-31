@@ -8,8 +8,9 @@ import { summarizeToolArgs } from '../toolSummary'
 import { oneLine, UUID } from '../validate'
 
 const ROOT = join(claudeDir(), 'projects')
+const FAST_HEAD_BYTES = 32 * 1024
 const HEAD_BYTES = 512 * 1024
-const TAIL_BYTES = 128 * 1024
+const TAIL_BYTES = 64 * 1024
 
 export async function listClaudeSessions(): Promise<SessionInfo[]> {
   let dirs: string[]
@@ -62,34 +63,15 @@ async function parseSession(
   id: string,
   stat: { size: number; mtimeMs: number }
 ): Promise<SessionInfo | null> {
-  const fh = await fs.open(file, 'r')
-  let head = ''
-  let tail = ''
-  try {
-    const headLen = Math.min(stat.size, HEAD_BYTES)
-    const hb = Buffer.alloc(headLen)
-    await fh.read(hb, 0, headLen, 0)
-    head = hb.toString('utf8')
-    if (stat.size > HEAD_BYTES) {
-      const tailLen = Math.min(stat.size - HEAD_BYTES, TAIL_BYTES)
-      const tb = Buffer.alloc(tailLen)
-      await fh.read(tb, 0, tailLen, stat.size - tailLen)
-      tail = tb.toString('utf8')
-    }
-  } finally {
-    await fh.close()
-  }
-
   let cwd: string | undefined
   let firstUser: string | undefined
   let explicitTitle: string | undefined
 
-  const headTruncated = stat.size > HEAD_BYTES
-  const scan = (text: string, isTail: boolean) => {
+  const scan = (text: string, isTail: boolean, truncated: boolean) => {
     const lines = text.split('\n')
     // 開頭：最後一行可能被截斷；結尾：第一行可能被截斷
     const from = isTail ? 1 : 0
-    const to = isTail ? lines.length : lines.length - (headTruncated ? 1 : 0)
+    const to = isTail ? lines.length : lines.length - (truncated ? 1 : 0)
     for (let i = from; i < to; i++) {
       const line = lines[i].trim()
       if (!line) continue
@@ -108,8 +90,34 @@ async function parseSession(
       }
     }
   }
-  scan(head, false)
-  if (tail) scan(tail, true)
+
+  const fh = await fs.open(file, 'r')
+  try {
+    // 先讀前 32 KB，找不到資料夾或首則訊息時才擴大讀到 512 KB
+    let scannedHeadBytes = Math.min(stat.size, FAST_HEAD_BYTES)
+    const fastBuf = Buffer.alloc(scannedHeadBytes)
+    await fh.read(fastBuf, 0, scannedHeadBytes, 0)
+    scan(fastBuf.toString('utf8'), false, stat.size > scannedHeadBytes)
+
+    if (stat.size > FAST_HEAD_BYTES && (!cwd || !firstUser)) {
+      cwd = undefined
+      firstUser = undefined
+      explicitTitle = undefined
+      scannedHeadBytes = Math.min(stat.size, HEAD_BYTES)
+      const fullBuf = Buffer.alloc(scannedHeadBytes)
+      await fh.read(fullBuf, 0, scannedHeadBytes, 0)
+      scan(fullBuf.toString('utf8'), false, stat.size > scannedHeadBytes)
+    }
+
+    if (stat.size > scannedHeadBytes) {
+      const tailLen = Math.min(stat.size - scannedHeadBytes, TAIL_BYTES)
+      const tb = Buffer.alloc(tailLen)
+      await fh.read(tb, 0, tailLen, stat.size - tailLen)
+      scan(tb.toString('utf8'), true, false)
+    }
+  } finally {
+    await fh.close()
+  }
 
   if (!firstUser && !explicitTitle) return null // 空 session（尚無 prompt）
 

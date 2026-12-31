@@ -778,9 +778,13 @@
 }
 .send-btn {
   flex: none !important;
-  padding: 5px 14px;
-  border-radius: 8px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
 }
 .stop-btn {
   background: #d97706;

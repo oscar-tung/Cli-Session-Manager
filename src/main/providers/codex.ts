@@ -7,6 +7,7 @@ import { summarizeToolArgs } from '../toolSummary'
 import { oneLine, UUID } from '../validate'
 
 const UUID_TAIL = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+const FAST_HEAD_BYTES = 32 * 1024
 const HEAD_BYTES = 512 * 1024
 
 function sessionsRoot(): string {
@@ -70,50 +71,61 @@ async function parseSession(
   file: string,
   stat: { size: number; mtimeMs: number }
 ): Promise<SessionInfo | null> {
-  const fh = await fs.open(file, 'r')
-  let head = ''
-  try {
-    const len = Math.min(stat.size, HEAD_BYTES)
-    const buf = Buffer.alloc(len)
-    await fh.read(buf, 0, len, 0)
-    head = buf.toString('utf8')
-  } finally {
-    await fh.close()
-  }
-
   let id = UUID_TAIL.exec(file)?.[1]
   let cwd: string | undefined
   let firstUser: string | undefined
 
-  const lines = head.split('\n')
-  const limit = stat.size > HEAD_BYTES ? lines.length - 1 : lines.length
-  for (let i = 0; i < limit; i++) {
-    const line = lines[i].trim()
-    if (!line) continue
-    let o: any
-    try {
-      o = JSON.parse(line)
-    } catch {
-      continue
+  const scanHead = (head: string, truncated: boolean) => {
+    const lines = head.split('\n')
+    const limit = truncated ? lines.length - 1 : lines.length
+    for (let i = 0; i < limit; i++) {
+      const line = lines[i].trim()
+      if (!line) continue
+      let o: any
+      try {
+        o = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (o.type === 'session_meta' && o.payload) {
+        if (typeof o.payload.id === 'string' && UUID.test(o.payload.id)) id = o.payload.id
+        if (!cwd && typeof o.payload.cwd === 'string') cwd = o.payload.cwd
+      } else if (o.type === 'turn_context' && o.payload) {
+        if (!cwd && typeof o.payload.cwd === 'string') cwd = o.payload.cwd
+      } else if (!firstUser && o.type === 'event_msg' && o.payload?.type === 'user_message') {
+        const txt = cleanUserText(o.payload.message ?? o.payload.text)
+        if (txt) firstUser = txt
+      } else if (
+        !firstUser &&
+        o.type === 'response_item' &&
+        o.payload?.type === 'message' &&
+        o.payload?.role === 'user'
+      ) {
+        const txt = extractContentText(o.payload.content)
+        if (txt) firstUser = txt
+      }
+      if (id && cwd && firstUser) break
     }
-    if (o.type === 'session_meta' && o.payload) {
-      if (typeof o.payload.id === 'string' && UUID.test(o.payload.id)) id = o.payload.id
-      if (!cwd && typeof o.payload.cwd === 'string') cwd = o.payload.cwd
-    } else if (o.type === 'turn_context' && o.payload) {
-      if (!cwd && typeof o.payload.cwd === 'string') cwd = o.payload.cwd
-    } else if (!firstUser && o.type === 'event_msg' && o.payload?.type === 'user_message') {
-      const txt = cleanUserText(o.payload.message ?? o.payload.text)
-      if (txt) firstUser = txt
-    } else if (
-      !firstUser &&
-      o.type === 'response_item' &&
-      o.payload?.type === 'message' &&
-      o.payload?.role === 'user'
-    ) {
-      const txt = extractContentText(o.payload.content)
-      if (txt) firstUser = txt
+  }
+
+  const fh = await fs.open(file, 'r')
+  try {
+    const fastLen = Math.min(stat.size, FAST_HEAD_BYTES)
+    const fastBuf = Buffer.alloc(fastLen)
+    await fh.read(fastBuf, 0, fastLen, 0)
+    scanHead(fastBuf.toString('utf8'), stat.size > fastLen)
+
+    if (stat.size > FAST_HEAD_BYTES && (!id || !cwd || !firstUser)) {
+      id = UUID_TAIL.exec(file)?.[1]
+      cwd = undefined
+      firstUser = undefined
+      const fullLen = Math.min(stat.size, HEAD_BYTES)
+      const fullBuf = Buffer.alloc(fullLen)
+      await fh.read(fullBuf, 0, fullLen, 0)
+      scanHead(fullBuf.toString('utf8'), stat.size > fullLen)
     }
-    if (id && cwd && firstUser) break
+  } finally {
+    await fh.close()
   }
 
   if (!id) return null
