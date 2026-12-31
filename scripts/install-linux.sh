@@ -71,7 +71,7 @@ cat > "$DESKTOP_PATH" <<EOF
 [Desktop Entry]
 Type=Application
 Name=CLI Session Manager
-Comment=Manage Claude Code, Antigravity, and Codex CLI sessions
+Comment=Manage Claude Code, Antigravity, Codex, and OpenCode CLI sessions
 Exec=$BIN_PATH %U
 Terminal=false
 Categories=Development;Utility;

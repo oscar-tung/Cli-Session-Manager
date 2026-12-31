@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { McpRunResult, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
-import { killTree } from './procUtil'
+import { DETACHED_GROUP, killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { stripAnsi } from './validate'
 import { t } from '../shared/i18n'
@@ -27,6 +27,7 @@ export async function execCliCapture(
       cwd: dir,
       env: { ...(env as NodeJS.ProcessEnv), NO_COLOR: '1', FORCE_COLOR: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: DETACHED_GROUP,
       windowsHide: true
     })
     const finish = (code: number) => {

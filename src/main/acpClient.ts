@@ -9,7 +9,7 @@ import type {
 } from '../shared/types'
 import pkg from '../../package.json'
 import { resolveCliBinary } from './cliDetect'
-import { killTree } from './procUtil'
+import { DETACHED_GROUP, killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { summarizeToolArgs } from './toolSummary'
 import { acpNativeCommands, setNativeCommands } from './nativeCommands'
@@ -98,6 +98,7 @@ export class AcpClient {
       cwd: homedir(),
       env: env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: DETACHED_GROUP,
       windowsHide: true
     })
 

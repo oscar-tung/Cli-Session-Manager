@@ -2,7 +2,7 @@
 
 讓 App 裡的 `/` 指令和四個 CLI（Claude Code、Antigravity、Codex、OpenCode）在終端機裡的指令一致：名稱照各 CLI，會跳出選單或設定的指令在 App 裡有對應的面板，一般指令交給 CLI 執行，只有終端機專屬的特例不支援。
 
-- 狀態：草案
+- 狀態：已實作（v0.2.0 起上線）
 - 指令清單來源：各 CLI 官方文件（2026-12）
   - Claude Code：<https://code.claude.com/docs/en/commands.md>
   - Antigravity：<https://antigravity.google/docs/cli/reference.md>

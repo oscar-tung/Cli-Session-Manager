@@ -5,7 +5,7 @@ import type { PermissionOption, ProviderId, SendPromptOptions, StreamEvent } fro
 import { AcpClient } from './acpClient'
 import { CodexAppClient } from './codexAppClient'
 import { resolveCliBinary } from './cliDetect'
-import { killTree } from './procUtil'
+import { DETACHED_GROUP, killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { summarizeToolArgs } from './toolSummary'
 import { claudeNativeCommands, setNativeCommands } from './nativeCommands'
@@ -70,6 +70,7 @@ export class StreamRunner {
       env: env as NodeJS.ProcessEnv,
       // stdin 保持開啟，用於 stream-json 輸入與雙向 control_response
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: DETACHED_GROUP,
       windowsHide: true
     })
     this.procs.set(o.key, child)

@@ -8,22 +8,27 @@ const { values } = parseArgs({
     'win-file': { type: 'string' },
     'win-sha': { type: 'string' },
     'mac-file': { type: 'string' },
-    'mac-sha': { type: 'string' }
+    'mac-sha': { type: 'string' },
+    'mac-arm-file': { type: 'string' },
+    'mac-arm-sha': { type: 'string' },
+    'mac-x64-file': { type: 'string' },
+    'mac-x64-sha': { type: 'string' },
+    'out-dir': { type: 'string' }
   }
 })
 
 const version = (values.version || '0.2.0').replace(/^v/, '')
 const winFile = values['win-file'] || `cli-session-manager-${version}-win-x64.zip`
 const winSha = values['win-sha'] || '0'.repeat(64)
-const macFile = values['mac-file'] || `cli-session-manager-${version}-mac-arm64.dmg`
-const macSha = values['mac-sha'] || '0'.repeat(64)
+const macArmSha = values['mac-arm-sha'] || values['mac-sha'] || '0'.repeat(64)
+const macX64Sha = values['mac-x64-sha'] || '0'.repeat(64)
 
 const repo = 'https://github.com/oscar-tung/Cli-Session-Manager'
 const baseUrl = `${repo}/releases/download/v${version}`
 
 const scoopManifest = {
   version,
-  description: 'Desktop UI to browse, resume and delete Claude Code / Antigravity / Codex CLI sessions',
+  description: 'Desktop UI to browse, resume and delete Claude Code / Antigravity / Codex / OpenCode CLI sessions',
   homepage: repo,
   license: 'MIT',
   architecture: {
@@ -44,12 +49,15 @@ const scoopManifest = {
 }
 
 const caskContent = `cask "cli-session-manager" do
-  version "${version}"
-  sha256 "${macSha}"
+  arch arm: "arm64", intel: "x64"
 
-  url "${baseUrl}/${macFile}"
+  version "${version}"
+  sha256 arm:   "${macArmSha}",
+         intel: "${macX64Sha}"
+
+  url "${repo}/releases/download/v#{version}/cli-session-manager-#{version}-mac-#{arch}.dmg"
   name "CLI Session Manager"
-  desc "Desktop UI to browse, resume and delete Claude Code, Antigravity, and Codex CLI sessions"
+  desc "Desktop UI to browse, resume and delete Claude Code, Antigravity, Codex, and OpenCode CLI sessions"
   homepage "${repo}"
 
   app "CLI Session Manager.app"
@@ -69,7 +77,7 @@ const caskContent = `cask "cli-session-manager" do
 end
 `
 
-const root = process.cwd()
+const root = values['out-dir'] || process.cwd()
 mkdirSync(join(root, 'bucket'), { recursive: true })
 mkdirSync(join(root, 'Casks'), { recursive: true })
 

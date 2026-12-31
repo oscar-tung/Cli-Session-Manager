@@ -33,14 +33,14 @@
 - **多 Session 並存**：同時開啟多個對話並在背景執行，切換 AI 與對話不中斷。
 - **連續下指令**：AI 回覆中仍可繼續輸入，訊息會排隊並在回覆完成後自動送出（比照 Claude Code CLI）；`Esc` 中斷時排隊內容會退回輸入框。
 - **互動式工具權限確認卡片**：四種 CLI 都支援允許一次 / 總是允許 / 拒絕（快捷鍵 `Y` / `Enter` 允許、`N` / `Esc` 拒絕），不因需要確認權限而中斷。背景對話在等你確認時，側欄會閃爍並標示「等待確認」。
-- **圖片輸入**：在輸入框貼上截圖，或把圖片拖進對話，就會附加到訊息中。
+- **圖片與檔案附件**：在輸入框貼上或拖曳圖片即可附加到訊息；拖曳一般檔案也會以可點擊開啟的檔案卡片呈現，而不是只插入純文字路徑。
 - **`@` 提及檔案**：輸入 `@` 會列出專案裡的檔案，選取後插入路徑。
 - **動態模型與思考強度**：自動讀取各帳號實際可用模型，支援 Antigravity **Orchestrator（Planner + Executor 雙模型與各自思考強度）**。
 - **完整的 `/` 指令**：各 CLI 自己的指令直接交給 CLI 執行，結果與在終端機輸入相同；Codex 的 `/compact`、`/review`、`/init`、`/diff` 也能用。`/model`、`/mode`、`/effort`、`/mcp` 等有圖形介面，`/usage` 以用量條顯示額度，Claude 的 `/context` 以長條圖顯示 context 佔用，`/config` 是四個 CLI 都能直接修改的設定面板。另支援自訂 Skills。
 - **未安裝偵測**：未安裝的 CLI 會顯示安裝提示與一鍵複製指令，不會報錯。
 - **內建深色主題對話框與彈性清理**：提供「專案 / 時間」檢視切換、即時搜尋、釘選置頂、改名、手動多選及 7 天 / 30 天快速清理（自動保護已釘選項目），並使用一致的深色主題確認框。
-- **便利操作與通知**：支援拖曳檔案自動帶入路徑、點擊網址直接開啟、在系統原生終端機開啟接續對話，以及跨平台桌面通知。
-- **繁體中文 / English 介面**：依系統語言自動選擇，側欄右上角可切換。
+- **便利操作與通知**：支援點擊附件卡片與網址直接開啟、在系統原生終端機開啟接續對話，以及跨平台桌面通知。
+- **繁體中文 / English 介面**：依系統語言自動選擇，側欄右上角可即時切換、不中斷目前對話。
 - **更新提示**：啟動時檢查新版本；透過 Scoop、Homebrew 或 Linux 安裝腳本安裝時可一鍵更新，完成後自動重新開啟。
 
 ## 安裝 / 更新 / 解除安裝
@@ -90,7 +90,7 @@ curl -fsSL https://raw.githubusercontent.com/oscar-tung/Cli-Session-Manager/main
 | 平台 | 檔案格式 | 說明 |
 |---|---|---|
 | **Windows** | `cli-session-manager-*-win-x64.zip` | 解壓前建議右鍵「內容 → 解除封鎖」以避免 SmartScreen 攔截 |
-| **macOS** | `cli-session-manager-*-mac-arm64.dmg` | 拖進 Applications；若被 Gatekeeper 擋下請執行 `xattr -cr "/Applications/CLI Session Manager.app"` |
+| **macOS** | `cli-session-manager-*-mac-arm64.dmg`（Apple Silicon）<br>`cli-session-manager-*-mac-x64.dmg`（Intel） | 拖進 Applications；若被 Gatekeeper 擋下請執行 `xattr -cr "/Applications/CLI Session Manager.app"` |
 | **Linux** | `cli-session-manager-*-linux-x86_64.AppImage` | 加上執行權限 `chmod +x` 後直接執行 |
 
 ## 前置需求

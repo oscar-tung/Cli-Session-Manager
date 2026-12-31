@@ -89,15 +89,19 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           WIN_FILE=$(basename "$(ls dist-release/cli-session-manager-*-win-*.zip | head -n1)")
-          MAC_FILE=$(basename "$(ls dist-release/cli-session-manager-*-mac-*.dmg | head -n1)")
+          MAC_ARM_FILE=$(basename "$(ls dist-release/cli-session-manager-*-mac-arm64.dmg | head -n1)")
+          MAC_X64_FILE=$(basename "$(ls dist-release/cli-session-manager-*-mac-x64.dmg | head -n1)")
           WIN_SHA=$(sha256sum "dist-release/$WIN_FILE" | awk '{print $1}')
-          MAC_SHA=$(sha256sum "dist-release/$MAC_FILE" | awk '{print $1}')
+          MAC_ARM_SHA=$(sha256sum "dist-release/$MAC_ARM_FILE" | awk '{print $1}')
+          MAC_X64_SHA=$(sha256sum "dist-release/$MAC_X64_FILE" | awk '{print $1}')
           node scripts/update-manifests.mjs \
             --version "$VERSION" \
             --win-file "$WIN_FILE" \
             --win-sha "$WIN_SHA" \
-            --mac-file "$MAC_FILE" \
-            --mac-sha "$MAC_SHA"
+            --mac-arm-file "$MAC_ARM_FILE" \
+            --mac-arm-sha "$MAC_ARM_SHA" \
+            --mac-x64-file "$MAC_X64_FILE" \
+            --mac-x64-sha "$MAC_X64_SHA"
 
       - name: Commit updated manifests to main
         run: |

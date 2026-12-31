@@ -364,7 +364,7 @@ export interface Api {
   homeDir: string
   /** 啟動時的介面語言（由主程序決定）。 */
   lang: Lang
-  /** 儲存介面語言；renderer 之後要重新載入。 */
+  /** 儲存介面語言。 */
   setLang(lang: Lang): Promise<void>
   platform: NodeJS.Platform
   checkClis(force?: boolean): Promise<Record<ProviderId, CliStatus>>

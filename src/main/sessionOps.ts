@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import type { SideQuestionOptions } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
-import { execFileWithKillTree, killTree } from './procUtil'
+import { DETACHED_GROUP, execFileWithKillTree, killTree } from './procUtil'
 import { deleteOpencodeSession, OPENCODE_ID } from './providers/opencode'
 import { getShellEnv } from './shellEnv'
 import { hasControlChars, SAFE_ID, SAFE_MODEL_ID, SAFE_TOKEN } from './validate'
@@ -87,6 +87,7 @@ export async function askClaudeSideQuestion(opts: SideQuestionOptions): Promise<
       cwd,
       env: env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: DETACHED_GROUP,
       windowsHide: true
     })
     let buf = ''

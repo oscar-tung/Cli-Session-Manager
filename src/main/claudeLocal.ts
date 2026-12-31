@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { t } from '../shared/i18n'
 import { resolveCliBinary } from './cliDetect'
 import { claudeDir } from './cliPaths'
-import { killTree } from './procUtil'
+import { DETACHED_GROUP, killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { SAFE_ID } from './validate'
 
@@ -37,6 +37,7 @@ export async function runClaudeLocalCommand(name: string, sessionId?: string, cw
       cwd: cwd && existsSync(cwd) ? cwd : homedir(),
       env: env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'ignore'],
+      detached: DETACHED_GROUP,
       windowsHide: true
     })
     let buf = ''

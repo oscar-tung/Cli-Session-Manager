@@ -9,6 +9,9 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
  *
  * 送出終止指令後即 resolve（Windows 上是 taskkill 執行完畢後）。
  */
+/** 在非 Windows 平台讓受控子程序成為獨立 process group leader，便於一次終止整棵程序樹。 */
+export const DETACHED_GROUP = process.platform !== 'win32'
+
 export function killTree(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) return resolve()
@@ -17,7 +20,15 @@ export function killTree(child: ChildProcess): Promise<void> {
       return
     }
     try {
-      child.kill('SIGTERM')
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGTERM')
+        } catch {
+          child.kill('SIGTERM')
+        }
+      } else {
+        child.kill('SIGTERM')
+      }
     } catch {
       /* 已結束 */
     }
@@ -57,6 +68,7 @@ export function execFileWithKillTree(
       cwd: opts.cwd,
       env: opts.env,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: DETACHED_GROUP,
       windowsHide: true
     })
 

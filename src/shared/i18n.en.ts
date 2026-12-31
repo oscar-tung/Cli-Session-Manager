@@ -495,7 +495,7 @@ export const EN: Record<string, string> = {
   "{0} ({1}) — 點擊切換 AI": "{0} ({1}) — click to switch",
   "{0}（未安裝）— 點擊切換 AI": "{0} (not installed) — click to switch",
   "{0} — 點擊切換 AI": "{0} — click to switch",
-  "開新 session (Ctrl+N)": "New session (Ctrl+N)",
+  "開新 session ({0})": "New session ({0})",
   "尚未安裝任何 CLI": "No CLI is installed",
   "＋ 新 session": "+ New session",
   "批次刪除 / 快速清理": "Bulk delete / quick cleanup",

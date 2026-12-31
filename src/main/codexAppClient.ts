@@ -14,7 +14,7 @@ import type {
 import pkg from '../../package.json'
 import { saveImagesToTemp } from './attachments'
 import { resolveCliBinary } from './cliDetect'
-import { killTree, withTimeout } from './procUtil'
+import { DETACHED_GROUP, killTree, withTimeout } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { oneLine, SAFE_ID, SAFE_TOKEN } from './validate'
 
@@ -128,6 +128,7 @@ export class CodexAppClient {
       cwd: homedir(),
       env: env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: DETACHED_GROUP,
       windowsHide: true
     })
     this.proc = child

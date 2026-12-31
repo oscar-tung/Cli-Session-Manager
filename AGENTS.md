@@ -21,7 +21,7 @@ npm run build
 ## 規則
 
 - **語言**：文件、程式碼註解、與使用者溝通都用台灣繁體中文；程式碼識別字用英文。
-- **介面文字**：寫繁體中文並用 `t()`（`src/shared/i18n.ts`）包起來，同時在 `src/shared/i18n.en.ts` 加上英文。參數用 `t('已刪除 {0} 個', n)`。模組載入時就建立的清單（例如 `shared/slashCommands.ts`）保留中文原文，顯示前再 `t()`，否則切換語言後不會更新。
+- **介面文字**：寫繁體中文並用 `t()`（`src/shared/i18n.ts`）包起來，同時在 `src/shared/i18n.en.ts` 加上英文。參數用 `t('已刪除 {0} 個', n)`。模組載入時就建立的清單（例如 `shared/cliCommands.ts`）保留中文原文，顯示前再 `t()`，否則切換語言後不會更新。
 - **分層**：
   - main 碰檔案與子程序；renderer 只透過 `window.api`。
   - 新增 IPC 時要一起改 `src/shared/types.ts` 的 `Api`、`src/preload/index.ts`、`src/main/index.ts`。
@@ -35,7 +35,7 @@ npm run build
   - 路徑一律用 `path.join`，CLI 設定目錄走 `cliPaths.ts`。
   - 不要假設 GUI 程式有登入 shell 的 `PATH`，要走 `shellEnv.ts`。
 - **安全**：
-  - 傳給 CLI 的 id、model 等參數要通過 `runner.ts` 的 `SAFE_ID` / `SAFE_TOKEN` 檢查。
+  - 傳給 CLI 的 id、model 等參數要通過 `validate.ts` 的 `SAFE_ID` / `SAFE_TOKEN` 檢查。
   - 不經 shell 執行指令。
   - 不讀取或轉送 CLI 的認證 token。
 - **依賴**：只給 renderer 用的套件放 `devDependencies`，因為它們會被 Vite 打包進 bundle。

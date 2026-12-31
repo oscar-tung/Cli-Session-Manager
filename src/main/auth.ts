@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import type { AuthStatusInfo, McpRunResult, ProviderId } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
 import { execCliCapture } from './cliExec'
-import { killTree } from './procUtil'
+import { DETACHED_GROUP, killTree } from './procUtil'
 import { getShellEnv } from './shellEnv'
 import { openCommandInSystemTerminal } from './terminal'
 import { SAFE_ARG, stripAnsi } from './validate'
@@ -121,6 +121,7 @@ export async function startCliLogin(
       cwd: dir,
       env: { ...(env as NodeJS.ProcessEnv), NO_COLOR: '1', FORCE_COLOR: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: DETACHED_GROUP,
       windowsHide: true
     })
     activeLoginProcs.set(provider, child)

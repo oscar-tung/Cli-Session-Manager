@@ -53,7 +53,7 @@ el.dispatchEvent(new Event('input', { bubbles: true }))
 
 ## 發佈
 
-1. 更新 `package.json` 的 `version`，commit 到 `main`。
+1. 更新 `package.json` 與 `package-lock.json` 的 `version`，commit 到 `main`。
 2. 推送 tag：`git tag v0.x.y && git push origin v0.x.y`。
 3. `.github/workflows/release.yml` 會：
    - 在 Windows / macOS / Linux 各自建置並打包；
