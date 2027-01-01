@@ -40,6 +40,11 @@ export interface ChatViewState {
   title: string
   messages: ChatMessage[]
   loaded: boolean
+  /** 上次從磁碟同步紀錄時對應的 session 時間與檔案大小，用來判斷外部 CLI 是否有新內容。 */
+  syncedUpdatedAt?: number
+  syncedSizeBytes?: number
+  /** 最近一次串流結束時間，避免剛完成回覆就被立即重載打斷尾段動畫。 */
+  lastDoneAt?: number
   running: boolean
   attention: boolean
   /** 回覆進行中輸入的文字；回覆結束時以一個 prompt 送出（比照各 CLI）。 */

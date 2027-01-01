@@ -158,6 +158,7 @@ function onStreamEvent(ev: StreamEvent): void {
       case 'done': {
         c.running = false
         c.pendingPerm = undefined
+        c.lastDoneAt = Date.now()
         last.streaming = false
         for (const t of last.tools ?? []) if (t.status === 'running') t.status = 'done'
         finishedWithError = Boolean(last.isError)
@@ -173,7 +174,7 @@ function onStreamEvent(ev: StreamEvent): void {
       })
     }
     const c = getChat(key)
-    if (c) void refresh(c.provider, true)
+    if (c) void refresh(c.provider, true, { skipChatKey: key })
     if (c?.queued || c?.queuedImages.length || c?.queuedFiles.length) setTimeout(() => sendQueuedPrompt(key), 60)
   }
 }

@@ -14,7 +14,7 @@ import {
   type ListView
 } from '../store'
 import { ensureCapabilities } from './capabilities'
-import { forgetChat, openSession, showChat, stopChat } from './chat'
+import { forgetChat, openSession, showChat, stopChat, syncChatTranscript } from './chat'
 import { locale, t } from '../../../shared/i18n'
 
 export async function detectClis(force = false): Promise<void> {
@@ -33,24 +33,28 @@ export async function detectClis(force = false): Promise<void> {
 }
 
 /** 重新載入 session 清單；不指定 CLI 時載入目前檢視（全部檢視時載入每個 CLI）。 */
-export async function refresh(p?: ProviderId, quiet = false): Promise<void> {
+export async function refresh(
+  p?: ProviderId,
+  quiet = false,
+  opts?: { skipChatKey?: string }
+): Promise<void> {
   if (!p) {
     const view = getState().view
-    if (view !== 'all') return refresh(view, quiet)
+    if (view !== 'all') return refresh(view, quiet, opts)
     if (!quiet) setStatus(t('載入中…'))
-    await Promise.all(ALL_PROVIDERS.map((x) => refreshOne(x, true)))
+    await Promise.all(ALL_PROVIDERS.map((x) => refreshOne(x, true, opts?.skipChatKey)))
     if (!quiet) {
       const n = ALL_PROVIDERS.reduce((acc, x) => acc + getState().sessions[x].length, 0)
       setStatus(t('{0} 個 session · 更新於 {1}', n, new Date().toLocaleTimeString(locale())))
     }
     return
   }
-  return refreshOne(p, quiet)
+  return refreshOne(p, quiet, opts?.skipChatKey)
 }
 
 const refreshSeq: Partial<Record<ProviderId, number>> = {}
 
-async function refreshOne(p: ProviderId, quiet: boolean): Promise<void> {
+async function refreshOne(p: ProviderId, quiet: boolean, skipChatKey?: string): Promise<void> {
   const seq = (refreshSeq[p] = (refreshSeq[p] ?? 0) + 1)
   const setList = (list: SessionInfo[]) => {
     if (refreshSeq[p] !== seq) return
@@ -71,6 +75,27 @@ async function refreshOne(p: ProviderId, quiet: boolean): Promise<void> {
         setStatus(t('{0} 尚未安裝', providerName(p)))
       } else {
         setStatus(t('{0} 個 session · 更新於 {1}', list.length, new Date().toLocaleTimeString(locale())))
+      }
+    }
+    const state = getState()
+    if (skipChatKey) {
+      const skipped = state.chats[skipChatKey]
+      if (skipped && skipped.provider === p && skipped.sessionId) {
+        const hit = list.find((x) => x.id === skipped.sessionId)
+        if (hit) {
+          mutate((s) => {
+            const c = s.chats[skipChatKey]
+            if (!c) return
+            c.syncedUpdatedAt = hit.updatedAt
+            c.syncedSizeBytes = hit.sizeBytes
+          })
+        }
+      }
+    } else if (state.activeKey) {
+      const active = state.chats[state.activeKey]
+      const recentlyFinished = Boolean(active?.lastDoneAt && Date.now() - active.lastDoneAt < 3000)
+      if (active && active.provider === p && active.loaded && active.sessionId && !active.running && !recentlyFinished) {
+        void syncChatTranscript(state.activeKey, !quiet || p === 'agy')
       }
     }
   } catch (e: any) {

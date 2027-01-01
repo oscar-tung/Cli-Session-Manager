@@ -1,6 +1,6 @@
 import { ALL_PROVIDERS } from '../../../shared/providers'
 import { filePathKey } from '../../../shared/fileRefs'
-import type { ProviderId, SessionInfo } from '../../../shared/types'
+import type { ChatMessage, ProviderId, SessionInfo } from '../../../shared/types'
 import { api } from '../lib/api'
 import { focusComposer } from '../lib/composer'
 import { flushPendingStreamDeltas } from '../lib/streamBuffer'
@@ -9,6 +9,7 @@ import {
   chatKeyFor,
   closeDrawer,
   currentMode,
+  findSession,
   getChat,
   getState,
   hideSlashMenu,
@@ -119,25 +120,116 @@ export async function showChat(key: string | null): Promise<void> {
     })
   }
 
-  if (!c.loaded && c.sessionId) {
-    let res: Awaited<ReturnType<typeof api.loadTranscript>> | undefined
-    try {
-      res = await api.loadTranscript(c.provider, c.sessionId)
-    } catch {
-      /* 顯示空的對話 */
+  if (c.sessionId && !c.running) {
+    if (!c.loaded) {
+      await syncChatTranscript(key, true)
+    } else {
+      void syncChatTranscript(key, true)
     }
-    mutate((s) => {
-      const chat = s.chats[key]
-      if (!chat) return
-      if (res?.cwd && !chat.cwd) {
-        chat.cwd = res.cwd
-        const sess = s.sessions[chat.provider].find((x) => x.id === chat.sessionId)
-        if (sess && !sess.cwd) sess.cwd = res.cwd
+  }
+}
+
+const transcriptSeq = new Map<string, number>()
+
+function messagesEqual(a: ChatMessage[], b: ChatMessage[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (
+      x.id !== y.id ||
+      x.role !== y.role ||
+      x.text !== y.text ||
+      x.thinking !== y.thinking ||
+      x.imageCount !== y.imageCount ||
+      x.isError !== y.isError ||
+      x.model !== y.model
+    ) {
+      return false
+    }
+    const xf = x.files ?? []
+    const yf = y.files ?? []
+    if (xf.length !== yf.length) return false
+    for (let j = 0; j < xf.length; j++) {
+      if (xf[j] !== yf[j]) return false
+    }
+    const xt = x.tools ?? []
+    const yt = y.tools ?? []
+    if (xt.length !== yt.length) return false
+    for (let j = 0; j < xt.length; j++) {
+      if (
+        xt[j].id !== yt[j].id ||
+        xt[j].name !== yt[j].name ||
+        xt[j].summary !== yt[j].summary ||
+        xt[j].status !== yt[j].status
+      ) {
+        return false
       }
+    }
+  }
+  return true
+}
+
+/** 從磁碟同步既有對話紀錄；已有內容且未變更時不重繪，以免畫面閃爍或打斷捲動。 */
+export async function syncChatTranscript(key: string, force = false): Promise<boolean> {
+  const state = getState()
+  const c = state.chats[key]
+  if (!c || !c.sessionId || c.running) return false
+
+  const sess = findSession(state, key)
+  if (
+    !force &&
+    c.loaded &&
+    sess &&
+    c.syncedUpdatedAt !== undefined &&
+    c.syncedSizeBytes !== undefined &&
+    sess.updatedAt === c.syncedUpdatedAt &&
+    sess.sizeBytes === c.syncedSizeBytes
+  ) {
+    return false
+  }
+
+  const seq = (transcriptSeq.get(key) ?? 0) + 1
+  transcriptSeq.set(key, seq)
+
+  let res: Awaited<ReturnType<typeof api.loadTranscript>> | undefined
+  try {
+    res = await api.loadTranscript(c.provider, c.sessionId)
+  } catch {
+    if (!c.loaded) {
+      mutate((s) => {
+        const chat = s.chats[key]
+        if (chat) chat.loaded = true
+      })
+    }
+    return false
+  }
+
+  let changed = false
+  mutate((s) => {
+    if (transcriptSeq.get(key) !== seq) return
+    const chat = s.chats[key]
+    if (!chat || chat.running) return
+    if (res?.cwd && !chat.cwd) {
+      chat.cwd = res.cwd
+      const found = s.sessions[chat.provider].find((x) => x.id === chat.sessionId)
+      if (found && !found.cwd) found.cwd = res.cwd
+    }
+    const latestSess = findSession(s, key)
+    if (latestSess) {
+      chat.syncedUpdatedAt = latestSess.updatedAt
+      chat.syncedSizeBytes = latestSess.sizeBytes
+    }
+    if (!chat.loaded) {
       if (res && chat.messages.length === 0) chat.messages = res.messages
       chat.loaded = true
-    })
-  }
+      changed = Boolean(res?.messages.length)
+    } else if (res && res.messages.length > 0 && !messagesEqual(chat.messages, res.messages)) {
+      chat.messages = res.messages
+      changed = true
+    }
+  })
+  return changed
 }
 
 export function openSession(sess: SessionInfo): void {
@@ -218,12 +310,20 @@ export function createForkedChat(
 export async function reloadChatTranscript(key: string): Promise<ChatViewState['messages']> {
   const c = getChat(key)
   if (!c?.sessionId) return []
+  const seq = (transcriptSeq.get(key) ?? 0) + 1
+  transcriptSeq.set(key, seq)
   const res = await api.loadTranscript(c.provider, c.sessionId)
   mutate((s) => {
+    if (transcriptSeq.get(key) !== seq) return
     const chat = s.chats[key]
     if (!chat) return
     chat.messages = res.messages
     chat.loaded = true
+    const latestSess = findSession(s, key)
+    if (latestSess) {
+      chat.syncedUpdatedAt = latestSess.updatedAt
+      chat.syncedSizeBytes = latestSess.sizeBytes
+    }
     if (res.cwd && !chat.cwd) chat.cwd = res.cwd
   })
   return res.messages

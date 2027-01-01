@@ -248,9 +248,17 @@ export async function loadCodexTranscript(
     }
   }
 
-  // 逐筆去重：舊版會同時寫出 event_msg 與 response_item，跨版本升級的對話則前半是 event_msg、後半只有 response_item
-  const seenEventUser = new Set<string>()
-  const seenEventAgent = new Set<string>()
+  // 逐筆配對去重：舊版會同時寫出 event_msg 與 response_item，跨版本升級的對話則前半是 event_msg、後半只有 response_item
+  const pendingEventUser = new Map<string, number>()
+  const pendingEventAgent = new Map<string, number>()
+  const incCount = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + 1)
+  const consumeCount = (map: Map<string, number>, key: string): boolean => {
+    const n = map.get(key) ?? 0
+    if (n <= 0) return false
+    if (n === 1) map.delete(key)
+    else map.set(key, n - 1)
+    return true
+  }
 
   const messages: ChatMessage[] = []
   let cwd: string | undefined
@@ -280,7 +288,7 @@ export async function loadCodexTranscript(
         (Array.isArray(o.payload.images) ? o.payload.images.length : 0) +
         (Array.isArray(o.payload.local_images) ? o.payload.local_images.length : 0)
       if (!txt && !imageCount) continue
-      if (txt) seenEventUser.add(txt)
+      if (txt) incCount(pendingEventUser, txt)
       pushUser(txt, imageCount, ts)
     } else if (o.type === 'response_item' && o.payload?.type === 'message' && o.payload?.role === 'user') {
       const parts = Array.isArray(o.payload.content) ? o.payload.content : []
@@ -296,12 +304,12 @@ export async function loadCodexTranscript(
         }
       }
       const txt = texts.join('\n').trim()
-      if (txt && seenEventUser.has(txt)) continue
+      if (txt && consumeCount(pendingEventUser, txt)) continue
       pushUser(txt, imageCount, ts)
     } else if (o.type === 'event_msg' && o.payload?.type === 'agent_message') {
       const txt = (o.payload.message ?? o.payload.text ?? '').trim()
       if (!txt) continue
-      seenEventAgent.add(txt)
+      incCount(pendingEventAgent, txt)
       if (!currentAssistant) {
         currentAssistant = { id: `cx-a-${messages.length}`, role: 'assistant', text: txt, timestamp: ts, tools: [] }
         messages.push(currentAssistant)
@@ -319,7 +327,7 @@ export async function loadCodexTranscript(
         .map((part: any) => part.text.trim())
         .filter(Boolean)
         .join('\n\n')
-      if (!txt || seenEventAgent.has(txt)) continue
+      if (!txt || consumeCount(pendingEventAgent, txt)) continue
       if (!currentAssistant) {
         currentAssistant = { id: `cx-a-${messages.length}`, role: 'assistant', text: txt, timestamp: ts, tools: [] }
         messages.push(currentAssistant)

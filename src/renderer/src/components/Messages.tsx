@@ -62,12 +62,25 @@ export function MessageList() {
     followRaf.current = requestAnimationFrame(step)
   }
 
-  // 新對話或剛送出的 prompt，一律捲到最底部。
+  // 切換對話或首次載入完成時，一律捲到最底部。
   useLayoutEffect(() => {
     stick.current = true
     setAwayFromBottom(false)
     toBottomImmediate()
-  }, [chatKey, loaded, count])
+  }, [chatKey, loaded])
+
+  // 新增訊息時：若正跟隨底部、剛送出使用者訊息或正在串流則捲到底；若在上方閱讀舊訊息則維持位置並提示回到底部。
+  useLayoutEffect(() => {
+    if (count === 0) return
+    const last = messages?.[count - 1]
+    if (stick.current || last?.role === 'user' || last?.streaming) {
+      stick.current = true
+      setAwayFromBottom(false)
+      toBottomImmediate()
+    } else {
+      setAwayFromBottom(true)
+    }
+  }, [count])
 
   // 使用者沒有往上捲時，平滑跟隨串流輸出。
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import type { ChatMessage, SessionInfo } from '../../shared/types'
+import type { ChatMessage, SessionInfo, ToolCallItem } from '../../shared/types'
 import { extractLeadingFileRefs } from '../../shared/fileRefs'
 import { resolveCliBinary } from '../cliDetect'
 import { agyDir } from '../cliPaths'
@@ -56,24 +56,27 @@ export async function listAgySessions(knownCwd: Record<string, string>): Promise
 const agyCwdCache = new Map<string, string>()
 async function sniffAgyCwd(id: string): Promise<string | undefined> {
   if (agyCwdCache.has(id)) return agyCwdCache.get(id)
-  const file = join(agyDir(), 'brain', id, '.system_generated', 'logs', 'transcript.jsonl')
-  try {
-    const fh = await fs.open(file, 'r')
+  const logsDir = join(agyDir(), 'brain', id, '.system_generated', 'logs')
+  for (const name of ['transcript.jsonl', 'transcript_full.jsonl']) {
     try {
-      const buf = Buffer.alloc(64 * 1024)
-      const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
-      const head = buf.toString('utf8', 0, bytesRead)
-      const m = head.match(/Command Working Directory:\s*([^\r\n<"]+?)(?:\\n|\r|\n|<|")/)
-      if (m?.[1]?.trim()) {
-        const found = m[1].trim().replace(/\\\\/g, '\\')
-        agyCwdCache.set(id, found)
-        return found
+      const fh = await fs.open(join(logsDir, name), 'r')
+      try {
+        const buf = Buffer.alloc(64 * 1024)
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+        const head = buf.toString('utf8', 0, bytesRead)
+        const m = head.match(/Command Working Directory:\s*([^\r\n<"]+?)(?:\\n|\r|\n|<|")/)
+        if (m?.[1]?.trim()) {
+          const found = m[1].trim().replace(/\\\\/g, '\\')
+          agyCwdCache.set(id, found)
+          return found
+        }
+      } finally {
+        await fh.close()
       }
-    } finally {
-      await fh.close()
+      break
+    } catch {
+      /* 忽略並嘗試下一個 */
     }
-  } catch {
-    /* 忽略 */
   }
   return undefined
 }
@@ -88,15 +91,20 @@ export async function deleteAgySession(id: string): Promise<void> {
 export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMessage[]; cwd?: string }> {
   const logsDir = join(agyDir(), 'brain', id, '.system_generated', 'logs')
   let raw = ''
-  try {
-    raw = await fs.readFile(join(logsDir, 'transcript.jsonl'), 'utf8')
-  } catch {
-    return { messages: [] }
+  for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+    try {
+      raw = await fs.readFile(join(logsDir, name), 'utf8')
+      if (raw) break
+    } catch {
+      /* 改試下一個檔名 */
+    }
   }
+  if (!raw) return { messages: [] }
 
   const messages: ChatMessage[] = []
   let cwd: string | undefined
   let currentAssistant: ChatMessage | null = null
+  let pendingTools: Array<{ tool: ToolCallItem; name: string; args?: any; assistant: ChatMessage }> = []
 
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim()
@@ -113,7 +121,19 @@ export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMes
       if (cwdMatch?.[1]) cwd = cwdMatch[1].trim()
     }
 
-    if (o.type === 'USER_INPUT' && o.source === 'USER_EXPLICIT' && typeof o.content === 'string') {
+    const ts = o.created_at ? new Date(o.created_at).getTime() : undefined
+
+    if (o.type === 'CHECKPOINT') {
+      currentAssistant = null
+      pendingTools = []
+      messages.push({
+        id: `agy-sys-${o.step_index ?? messages.length}`,
+        role: 'system',
+        text: t('對話已壓縮'),
+        timestamp: ts
+      })
+    } else if (o.type === 'USER_INPUT' && o.source === 'USER_EXPLICIT' && typeof o.content === 'string') {
+      pendingTools = []
       const userReq = extractAgyUserRequest(o.content)
       const imageCount = Array.isArray(o.images) ? o.images.length : Array.isArray(o.attachments) ? o.attachments.length : 0
       if (!userReq && !imageCount) continue
@@ -125,9 +145,10 @@ export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMes
         text: parsed.text,
         files: parsed.files.length > 0 ? parsed.files : undefined,
         imageCount: imageCount || undefined,
-        timestamp: o.created_at ? new Date(o.created_at).getTime() : undefined
+        timestamp: ts
       })
     } else if (o.type === 'PLANNER_RESPONSE') {
+      pendingTools = []
       if (currentAssistant?.text.trim()) currentAssistant = null
       if (!currentAssistant) {
         currentAssistant = {
@@ -135,7 +156,7 @@ export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMes
           role: 'assistant',
           text: '',
           model: o.model,
-          timestamp: o.created_at ? new Date(o.created_at).getTime() : undefined,
+          timestamp: ts,
           tools: []
         }
         messages.push(currentAssistant)
@@ -147,24 +168,78 @@ export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMes
       if (Array.isArray(o.tool_calls)) {
         for (const tc of o.tool_calls) {
           if (!tc?.name) continue
-          currentAssistant.tools!.push({
+          const toolItem: ToolCallItem = {
             id: `${o.step_index}-${tc.name}-${currentAssistant.tools!.length}`,
             name: tc.name,
             summary: summarizeToolArgs(tc.args),
             status: 'done'
-          })
+          }
+          currentAssistant.tools!.push(toolItem)
+          pendingTools.push({ tool: toolItem, name: tc.name, args: tc.args, assistant: currentAssistant })
         }
       }
       if (typeof o.content === 'string' && o.content.trim()) {
         currentAssistant.text += (currentAssistant.text ? '\n\n' : '') + o.content.trim()
       }
+    } else if (o.type === 'GENERIC') {
+      const pending = pendingTools.shift()
+      if (!pending) continue
+      if (o.status === 'ERROR') {
+        pending.tool.status = 'error'
+      }
+      if (pending.name === 'ask_question') {
+        const qText = formatAgyQuestions(pending.args?.questions)
+        if (qText) {
+          pending.assistant.text = pending.assistant.text ? `${pending.assistant.text}\n\n${qText}` : qText
+        }
+        if (typeof o.content === 'string') {
+          const answer = stripAgyGenericMeta(o.content)
+          if (answer) {
+            currentAssistant = null
+            messages.push({
+              id: `agy-ans-${o.step_index ?? messages.length}`,
+              role: 'user',
+              text: answer,
+              timestamp: ts
+            })
+          }
+        }
+      }
     }
   }
 
   return {
-    messages: messages.filter((m) => m.role === 'user' || m.text.trim() || (m.tools && m.tools.length > 0)),
+    messages: messages.filter(
+      (m) => m.role === 'user' || m.role === 'system' || m.text.trim() || (m.tools && m.tools.length > 0)
+    ),
     cwd
   }
+}
+
+function formatAgyQuestions(questions: unknown): string {
+  if (!Array.isArray(questions) || questions.length === 0) return ''
+  const blocks: string[] = []
+  questions.forEach((q: any, idx: number) => {
+    const title = typeof q?.question === 'string' ? q.question.trim() : ''
+    if (!title) return
+    const lines = [`Q${idx + 1}: ${title}`]
+    if (Array.isArray(q.options)) {
+      for (const opt of q.options) {
+        if (typeof opt === 'string' && opt.trim()) lines.push(`- ${opt.trim()}`)
+      }
+    }
+    blocks.push(lines.join('\n'))
+  })
+  return blocks.join('\n\n')
+}
+
+function stripAgyGenericMeta(raw: string): string {
+  const lines = raw.split(/\r?\n/)
+  let i = 0
+  while (i < lines.length && /^(Created At|Completed At|Duration):/i.test(lines[i].trim())) {
+    i++
+  }
+  return lines.slice(i).join('\n').trim()
 }
 
 function extractAgyUserRequest(raw: string): string | undefined {
