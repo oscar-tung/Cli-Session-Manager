@@ -1,9 +1,9 @@
 cask "cli-session-manager" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.2.5"
-  sha256 arm:   "14361053bea26306c5a39baef70fbf079ca5240b6ae6a3f96fef588290d01d03",
-         intel: "f09a8e4210712cd7acd66dad45a5c23ba7766decb4d4fd1ee44608ecb19ef273"
+  version "0.2.6"
+  sha256 arm:   "50a17aaa109351d82a3c6a6003d59c7ad0aed5c887c0756ad07fdd24e923b48a",
+         intel: "2d4b0b899c8bd33f65175548bb4d8d92250472663cde23b28ad856ab9be8c80e"
 
   url "https://github.com/oscar-tung/Cli-Session-Manager/releases/download/v#{version}/cli-session-manager-#{version}-mac-#{arch}.dmg"
   name "CLI Session Manager"
