@@ -1,8 +1,10 @@
 import { ALL_PROVIDERS } from '../../../shared/providers'
+import { filePathKey } from '../../../shared/fileRefs'
 import type { ProviderId, SessionInfo } from '../../../shared/types'
 import { api } from '../lib/api'
 import { focusComposer } from '../lib/composer'
 import { flushPendingStreamDeltas } from '../lib/streamBuffer'
+import { findCurrentModelOption } from '../lib/util'
 import {
   chatKeyFor,
   closeDrawer,
@@ -260,7 +262,13 @@ export function restoreQueuedToComposer(key: string): boolean {
   updateChat(key, (d) => {
     if (d.queued) d.draft = d.draft.trim() ? `${d.queued}\n${d.draft}` : d.queued
     d.attachments = [...d.queuedImages, ...d.attachments]
-    d.fileAttachments = [...d.queuedFiles, ...d.fileAttachments]
+    const seen = new Set<string>()
+    d.fileAttachments = [...d.queuedFiles, ...d.fileAttachments].filter((p) => {
+      const k = filePathKey(p)
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
     d.queued = ''
     d.queuedImages = []
     d.queuedFiles = []
@@ -307,10 +315,37 @@ export function forgetChat(sess: SessionInfo): void {
 }
 
 export function setChatOption(key: string, field: 'model' | 'mode' | 'effort', value: string): void {
+  const cap = (() => {
+    const s = getState()
+    const c = s.chats[key]
+    return c ? s.capabilities[c.provider] : undefined
+  })()
   updateChat(key, (c) => {
     c[field] = value
-    if (field === 'model') c.modelTouched = true
+    if (field === 'model') {
+      c.modelTouched = true
+      if (c.effort) {
+        const nextOpt = findCurrentModelOption(cap, value)
+        if (!nextOpt?.efforts?.includes(c.effort)) c.effort = ''
+      }
+    }
   })
+}
+
+const CODEX_MODE_SETTINGS: Record<string, { approval: string; sandbox: string }> = {
+  ask: { approval: 'untrusted', sandbox: 'workspace-write' },
+  'full-auto': { approval: 'never', sandbox: 'workspace-write' },
+  bypass: { approval: 'never', sandbox: 'danger-full-access' },
+  'read-only': { approval: 'on-request', sandbox: 'read-only' }
+}
+
+/** 將 Codex 權限模式同步寫入 config.toml（approval_policy 與 sandbox_mode）。 */
+export async function persistCodexMode(modeId: string, cwd?: string): Promise<void> {
+  const cfg = CODEX_MODE_SETTINGS[modeId]
+  if (!cfg) return
+  await api.setCliSetting('codex', 'approval_policy', cfg.approval)
+  await api.setCliSetting('codex', 'sandbox_mode', cfg.sandbox)
+  await ensureCapabilities('codex', true, cwd)
 }
 
 export function cycleChatMode(key: string): void {
@@ -323,7 +358,13 @@ export function cycleChatMode(key: string): void {
   const idx = modes.findIndex((m) => m.id === cur)
   const next = modes[(idx >= 0 ? idx + 1 : 0) % modes.length]
   setChatOption(key, 'mode', next.id)
-  showToast(next.description ? t('模式已切換：{0}（{1}）', next.id, next.description) : t('模式已切換：{0}', next.id))
+  const label = next.name || next.id
+  showToast(next.description ? t('模式已切換：{0}（{1}）', label, next.description) : t('模式已切換：{0}', label))
+  if (c.provider === 'codex') {
+    void persistCodexMode(next.id, c.cwd).catch((e) =>
+      showToast(t('寫入設定檔失敗：{0}', (e as Error).message), true)
+    )
+  }
 }
 
 export function replyPermission(key: string, optionId: string): void {

@@ -30,7 +30,7 @@ done
 if [ "$ACTION" = "uninstall" ]; then
   rm -f "$BIN_PATH" "$DESKTOP_PATH"
   echo "Removed $BIN_PATH and $DESKTOP_PATH."
-  echo "User config (if any) remains in ${XDG_CONFIG_HOME:-$HOME/.config}/cli-session-manager"
+  echo "User config (if any) remains in ${XDG_CONFIG_HOME:-$HOME/.config}/CLI Session Manager"
   exit 0
 fi
 
@@ -42,8 +42,22 @@ else
   API_URL="https://api.github.com/repos/$REPO/releases/latest"
 fi
 
+ARCH=$(uname -m)
+case "$ARCH" in
+  x86_64|amd64)
+    ARCH_PATTERN='(x86_64|x64|amd64)'
+    ;;
+  aarch64|arm64)
+    ARCH_PATTERN='(arm64|aarch64)'
+    ;;
+  *)
+    echo "Unsupported Linux architecture: $ARCH" >&2
+    exit 1
+    ;;
+esac
+
 JSON=$(curl -fsSL "$API_URL")
-APPIMAGE_URL=$(printf '%s\n' "$JSON" | grep -oE '"browser_download_url":[[:space:]]*"[^"]*linux[^"]*\.AppImage"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')
+APPIMAGE_URL=$(printf '%s\n' "$JSON" | grep -oE "\"browser_download_url\":[[:space:]]*\"[^\"]*linux[^\"-]*-${ARCH_PATTERN}\\.AppImage\"" | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')
 SHA_URL=$(printf '%s\n' "$JSON" | grep -oE '"browser_download_url":[[:space:]]*"[^"]*SHA256SUMS\.txt"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/' || true)
 
 if [ -z "$APPIMAGE_URL" ]; then
@@ -72,7 +86,7 @@ cat > "$DESKTOP_PATH" <<EOF
 Type=Application
 Name=CLI Session Manager
 Comment=Manage Claude Code, Antigravity, Codex, and OpenCode CLI sessions
-Exec=$BIN_PATH %U
+Exec="$BIN_PATH" %U
 Terminal=false
 Categories=Development;Utility;
 EOF

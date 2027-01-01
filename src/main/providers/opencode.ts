@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ChatMessage, SessionInfo, ToolCallItem } from '../../shared/types'
+import { extractLeadingFileRefs } from '../../shared/fileRefs'
 import { resolveCliBinary } from '../cliDetect'
 import { opencodeDataDir } from '../cliPaths'
 import { execFileWithKillTree } from '../procUtil'
@@ -20,6 +21,7 @@ export async function listOpencodeSessions(): Promise<SessionInfo[]> {
   if (!existsSync(dbPath)) return []
 
   const db = new DatabaseSync(dbPath, { readOnly: true })
+  db.exec('PRAGMA busy_timeout = 2000')
   try {
     let rows: any[] = []
     try {
@@ -70,6 +72,7 @@ export async function loadOpencodeTranscript(id: string): Promise<{ messages: Ch
   if (!existsSync(dbPath)) return { messages: [] }
 
   const db = new DatabaseSync(dbPath, { readOnly: true })
+  db.exec('PRAGMA busy_timeout = 2000')
   try {
     let cwd: string | undefined
     let revertMsgId: string | undefined
@@ -89,21 +92,39 @@ export async function loadOpencodeTranscript(id: string): Promise<{ messages: Ch
       }
     } catch {
       try {
-        const sRow = db.prepare('SELECT directory FROM session WHERE id = ?').get(id) as
-          | { directory?: string }
+        const sRow = db.prepare('SELECT directory, revert FROM session WHERE id = ?').get(id) as
+          | { directory?: string; revert?: string | null }
           | undefined
         if (typeof sRow?.directory === 'string' && sRow.directory) cwd = sRow.directory
+        if (typeof sRow?.revert === 'string' && sRow.revert.trim()) {
+          try {
+            const rev = JSON.parse(sRow.revert)
+            const mid = typeof rev === 'string' ? rev : rev?.messageID || rev?.messageId
+            if (typeof mid === 'string' && mid) revertMsgId = mid
+          } catch {
+            /* 忽略 */
+          }
+        }
       } catch {
         /* 忽略 */
       }
     }
 
+    const tables = new Set(
+      (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
+        (r) => r.name
+      )
+    )
+    const msgTable = tables.has('session_message') ? 'session_message' : tables.has('message') ? 'message' : ''
+    const partTable = tables.has('session_part') ? 'session_part' : tables.has('part') ? 'part' : ''
+    if (!msgTable || !partTable) return { messages: [], cwd }
+
     const msgRows = db
-      .prepare('SELECT id, type, seq, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq ASC, time_created ASC')
+      .prepare(`SELECT id, type, seq, time_created, data FROM ${msgTable} WHERE session_id = ? ORDER BY seq ASC, time_created ASC`)
       .all(id) as Array<{ id: string; type: string; seq: number; time_created: number; data: string }>
 
     const partRows = db
-      .prepare('SELECT message_id, ordinal, type, call_id, data FROM session_part WHERE session_id = ? ORDER BY time_created ASC, ordinal ASC')
+      .prepare(`SELECT message_id, ordinal, type, call_id, data FROM ${partTable} WHERE session_id = ? ORDER BY time_created ASC, ordinal ASC`)
       .all(id) as Array<{ message_id: string; ordinal: number; type: string; call_id: string | null; data: string }>
 
     const partsByMsg = new Map<string, typeof partRows>()
@@ -140,8 +161,28 @@ export async function loadOpencodeTranscript(id: string): Promise<{ messages: Ch
             .filter(Boolean)
             .join('\n')
         }
-        if (text.trim()) {
-          messages.push({ id: m.id, role: 'user', text, timestamp: ts })
+        const imageCount = parts.filter((p) => {
+          if (p.type === 'image') return true
+          if (p.type === 'file') {
+            try {
+              const pd = JSON.parse(p.data)
+              return typeof pd?.mime === 'string' && pd.mime.startsWith('image/')
+            } catch {
+              return false
+            }
+          }
+          return false
+        }).length
+        const parsed = text.trim() ? extractLeadingFileRefs(text) : { files: [], text: '' }
+        if (parsed.text || parsed.files.length > 0 || imageCount > 0) {
+          messages.push({
+            id: m.id,
+            role: 'user',
+            text: parsed.text,
+            files: parsed.files.length > 0 ? parsed.files : undefined,
+            imageCount: imageCount || undefined,
+            timestamp: ts
+          })
         }
         continue
       }

@@ -9,11 +9,16 @@ export function basename(p: string): string {
   return parts[parts.length - 1] || p
 }
 export function shortPath(p: string): string {
-  const h = api.homeDir
-  return p.toLowerCase().startsWith(h.toLowerCase()) ? '~' + p.slice(h.length) : p
+  const isWin = api.platform === 'win32'
+  const normP = isWin ? p.replace(/\\/g, '/') : p
+  const normH = (isWin ? api.homeDir.replace(/\\/g, '/') : api.homeDir).replace(/\/+$/, '')
+  const matches = isWin ? normP.toLowerCase().startsWith(normH.toLowerCase()) : normP.startsWith(normH)
+  const atBoundary = normP.length === normH.length || normP[normH.length] === '/'
+  return matches && atBoundary ? '~' + normP.slice(normH.length) : p
 }
 function normalizePath(p: string): string {
-  return p.replace(/[\\/]+$/, '')
+  const unified = api.platform === 'win32' ? p.replace(/\//g, '\\') : p
+  return unified.replace(/[\\/]+$/, '')
 }
 export function isHomeDir(cwd: string): boolean {
   const a = normalizePath(cwd)

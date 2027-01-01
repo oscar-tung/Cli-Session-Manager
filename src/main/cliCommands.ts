@@ -192,10 +192,16 @@ export async function readCliConfig(provider: ProviderId): Promise<CliConfigInfo
     const redacted = raw
       .split(/\r?\n/)
       .map((line) => {
-        if (/(?:token|secret|api[_-]?key|password)["']?\s*[:=]/i.test(line)) {
-          return line.replace(/([:=]\s*["']?)[^"',}\r\n]+(["']?)/i, '$1***REDACTED***$2')
-        }
+        if (!/(?:token|secret|api[_-]?key|password)/i.test(line)) return line
         return line
+          .replace(
+            /("[^"]*(?:token|secret|api[_-]?key|password)[^"]*"\s*:\s*")[^"]*(")/gi,
+            '$1***REDACTED***$2'
+          )
+          .replace(
+            /(\b[A-Za-z0-9_.-]*(?:token|secret|api[_-]?key|password)[A-Za-z0-9_.-]*\s*=\s*["']?)[^"'\r\n]+(["']?)/gi,
+            '$1***REDACTED***$2'
+          )
       })
       .join('\n')
     return { path, exists: true, content: redacted }

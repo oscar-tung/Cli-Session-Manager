@@ -1,7 +1,7 @@
 import { shell } from 'electron'
 import { existsSync, promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser'
 import type {
   AgentOption,
@@ -245,8 +245,11 @@ export async function openClaudeMemoryFile(filePath: string, isDir = false): Pro
   }
   const normalized = resolve(clean)
   const fileName = basename(normalized).toLowerCase()
+  const projectsRoot = resolve(join(claudeDir(), 'projects'))
   const allowed =
-    isDir ? normalized.startsWith(resolve(join(claudeDir(), 'projects'))) : fileName === 'claude.md' || fileName === 'claude.local.md'
+    isDir
+      ? normalized === projectsRoot || normalized.startsWith(projectsRoot + sep)
+      : fileName === 'claude.md' || fileName === 'claude.local.md'
   if (!allowed) {
     return t('僅允許開啟 CLAUDE.md 或自動記憶資料夾')
   }
@@ -334,7 +337,8 @@ export async function listOpencodeAgents(cwd?: string): Promise<AgentOption[]> {
       let description: string | undefined
       try {
         const text = await fs.readFile(join(dir, e.name), 'utf8')
-        const dm = text.match(/^---[\s\S]*?^description:\s*(.+)$/m)
+        const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+        const dm = fm?.[1].match(/^description:\s*(.+)$/m)
         if (dm?.[1]) description = dm[1].trim().replace(/^['"]|['"]$/g, '')
       } catch {
         /* 忽略 */

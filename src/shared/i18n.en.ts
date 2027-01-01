@@ -866,5 +866,22 @@ export const EN: Record<string, string> = {
   "{0} 個檔案": "{0} file(s)",
   "{0}（+{1} 個檔案）": "{0} (+{1} file(s))",
   "{0}（+{1} 張圖片、{2} 個檔案）": "{0} (+{1} image(s), {2} file(s))",
-  "{0} 張圖片、{1} 個檔案": "{0} image(s), {1} file(s)"
+  "{0} 張圖片、{1} 個檔案": "{0} image(s), {1} file(s)",
+  "確定要登出 {0}？": "Log out of {0}?",
+  "登出後需要重新登入帳號才能繼續使用此 CLI。": "You will need to log in again to continue using this CLI.",
+  "載入連接器清單中（首次查詢可能需要數十秒）…": "Loading connectors (first query may take tens of seconds)...",
+  "顯示前 {0} 項（共 {1} 項）；點選或按 Enter 插入輸入框": "Showing top {0} of {1}; click or press Enter to insert into composer",
+  "開啟檔案": "Open file",
+  "沙盒保護，修改檔案或執行指令前先詢問核准": "Sandboxed; asks for approval before editing files or running commands",
+  "工作目錄內自動核准編輯與執行，不打擾": "Auto-approves edits and commands inside workspace sandbox",
+  "跳過所有核准與沙盒限制（完全存取）": "Full access; skips all approvals and sandbox restrictions",
+  "權限模式（/permissions）": "Permissions (/permissions)",
+  "目前：{0}（切換後會同步寫入 Codex config.toml）": "Current: {0} (syncs to Codex config.toml)",
+  "已切換權限模式：{0}（已寫入 config.toml）": "Permissions set to {0} (saved to config.toml)",
+  "寫入設定檔失敗：{0}": "Failed to save config: {0}",
+  "旁支提問不支援互動式確認請求": "Interactive requests are not supported in side questions",
+  "無法接續對話 {0}：{1}": "Failed to resume conversation {0}: {1}",
+  "Orchestrator Planner 模型": "Orchestrator Planner model",
+  "Orchestrator Executor 模型": "Orchestrator Executor model",
+  "請以唯讀規劃模式分析並擬定實作計畫：{0}": "Please analyze in read-only plan mode and draft an implementation plan: {0}"
 }

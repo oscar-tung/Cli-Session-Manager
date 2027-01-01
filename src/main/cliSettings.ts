@@ -92,7 +92,9 @@ const AGY: Schema[] = [
   bool('clearScrollbackOnResize', '調整視窗大小時清除捲動紀錄'),
   bool('useTerminalCursor', '使用終端機自己的游標'),
   bool('agentViewOnStart', '啟動時開啟 Agent View'),
-  num('historySize', '保留的輸入紀錄筆數')
+  num('historySize', '保留的輸入紀錄筆數'),
+  text('orchestrator.planner', 'Orchestrator Planner 模型'),
+  text('orchestrator.executor', 'Orchestrator Executor 模型')
 ]
 
 /** Codex config.toml（app-server 的 Config 型別） */
@@ -147,6 +149,15 @@ function readJsonc(file: string): Record<string, unknown> {
   }
 }
 
+function getPathValue(obj: Record<string, unknown>, key: string): unknown {
+  let cur: unknown = obj
+  for (const seg of key.split('.')) {
+    if (!cur || typeof cur !== 'object') return undefined
+    cur = (cur as Record<string, unknown>)[seg]
+  }
+  return cur
+}
+
 export async function getCliSettings(provider: ProviderId): Promise<CliSettingItem[]> {
   if (provider === 'claude') {
     return (await getClaudeConfig()).map((c) => ({
@@ -160,7 +171,7 @@ export async function getCliSettings(provider: ProviderId): Promise<CliSettingIt
   const schema = SCHEMAS[provider] ?? []
   const current =
     provider === 'codex' ? await withCodexClient((c) => c.readConfig()) : readJsonc(userConfigFile(provider))
-  return schema.map((s) => ({ ...s, value: show(current[s.key]) }))
+  return schema.map((s) => ({ ...s, value: show(getPathValue(current, s.key)) }))
 }
 
 /** 寫入一個設定，回傳要顯示的訊息。 */
@@ -188,7 +199,7 @@ export async function setCliSetting(provider: ProviderId, key: string, raw: stri
   } else {
     const file = userConfigFile(provider)
     const before = existsSync(file) ? await fs.readFile(file, 'utf8') : '{}\n'
-    const edits = modify(before, [key], value, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } })
+    const edits = modify(before, key.split('.'), value, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } })
     await fs.mkdir(dirname(file), { recursive: true })
     await fs.writeFile(file, applyEdits(before, edits))
   }

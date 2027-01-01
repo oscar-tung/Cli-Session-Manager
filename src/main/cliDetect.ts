@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { ALL_PROVIDERS, PROVIDERS } from '../shared/providers'
 import type { CliStatus, ProviderId } from '../shared/types'
 import { execFileWithKillTree } from './procUtil'
@@ -8,6 +8,16 @@ import { getShellEnv } from './shellEnv'
 interface ResolvedCli {
   file: string
   prefixArgs: string[]
+}
+
+function isExecutableFile(p: string): boolean {
+  try {
+    if (!statSync(p).isFile()) return false
+    if (process.platform !== 'win32') accessSync(p, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -25,14 +35,22 @@ export function resolveCliBinary(bin: ProviderId, env: NodeJS.ProcessEnv): Resol
   if (process.platform === 'win32') {
     for (const dir of dirs) {
       const exe = join(dir, `${bin}.exe`)
-      if (existsSync(exe)) return { file: exe, prefixArgs: [] }
-    }
-    for (const dir of dirs) {
+      if (isExecutableFile(exe)) return { file: exe, prefixArgs: [] }
       const cmd = join(dir, `${bin}.cmd`)
-      if (!existsSync(cmd)) continue
+      if (!isExecutableFile(cmd)) continue
       try {
         const content = readFileSync(cmd, 'utf8')
         const base = dirname(cmd)
+        // 優先解析 JS 進入點，避免誤抓同目錄下的 node.exe 而丟失 CLI 腳本參數
+        const jsMatch = content.match(/"%(?:dp0|~dp0)%\\([^"]+\.(?:m?js|cjs))"/i)
+        if (jsMatch) {
+          const script = resolve(base, jsMatch[1])
+          if (existsSync(script)) {
+            const localNode = join(base, 'node.exe')
+            const nodeExe = isExecutableFile(localNode) ? localNode : findOnDirs('node.exe', dirs)
+            if (nodeExe) return { file: nodeExe, prefixArgs: [script] }
+          }
+        }
         const exeMatch = content.match(/"%([^%]+)%\\([^"]+\.exe)"/i)
         if (exeMatch) {
           const varName = exeMatch[1]
@@ -45,15 +63,8 @@ export function resolveCliBinary(bin: ProviderId, env: NodeJS.ProcessEnv): Resol
             const envVal = envKey ? env[envKey] : undefined
             if (envVal) target = join(envVal, relPath)
           }
-          if (target && existsSync(target)) return { file: target, prefixArgs: [] }
-        }
-        const jsMatch = content.match(/"%(?:dp0|~dp0)%\\([^"]+\.(?:m?js|cjs))"/i)
-        if (jsMatch) {
-          const script = resolve(base, jsMatch[1])
-          if (existsSync(script)) {
-            const localNode = join(base, 'node.exe')
-            const nodeExe = existsSync(localNode) ? localNode : findOnDirs('node.exe', dirs)
-            if (nodeExe) return { file: nodeExe, prefixArgs: [script] }
+          if (target && !/^node\.exe$/i.test(basename(target)) && isExecutableFile(target)) {
+            return { file: target, prefixArgs: [] }
           }
         }
       } catch {
@@ -66,7 +77,7 @@ export function resolveCliBinary(bin: ProviderId, env: NodeJS.ProcessEnv): Resol
 
   for (const dir of dirs) {
     const full = join(dir, bin)
-    if (existsSync(full)) return { file: full, prefixArgs: [] }
+    if (isExecutableFile(full)) return { file: full, prefixArgs: [] }
   }
   return null
 }
@@ -74,7 +85,7 @@ export function resolveCliBinary(bin: ProviderId, env: NodeJS.ProcessEnv): Resol
 function findOnDirs(name: string, dirs: string[]): string | null {
   for (const dir of dirs) {
     const full = join(dir, name)
-    if (existsSync(full)) return full
+    if (isExecutableFile(full)) return full
   }
   return null
 }

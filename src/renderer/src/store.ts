@@ -143,6 +143,7 @@ export interface DrawerState {
   toggleKey?: string
   toggleMode?: 'setting' | 'claude-sandbox' | 'claude-fast' | 'codex-fast'
   messageAction?: 'claude-rewind' | 'opencode-undo'
+  subagentThreads?: Array<{ id: string; title: string; cwd?: string; updatedAt?: number }>
   permRules?: PermissionRuleEntry[]
   memoryFiles?: MemoryFileEntry[]
   expFeatures?: ExperimentalFeatureItem[]

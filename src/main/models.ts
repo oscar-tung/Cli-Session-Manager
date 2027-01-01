@@ -8,6 +8,7 @@ import { withCodexClient, type CodexAppClient } from './codexAppClient'
 import { agyDir as agyCliDir, claudeDir, codexHome as codexHomeDir, opencodeConfigDir, opencodeStateDir } from './cliPaths'
 import { getShellEnv } from './shellEnv'
 import { execFileWithKillTree } from './procUtil'
+import { listOpencodeAgents } from './cliFeatures'
 import { stripAnsi } from './validate'
 import { t } from '../shared/i18n'
 
@@ -30,11 +31,10 @@ const AGY_MODES = (): ModeOption[] => [
 // 模式清單是函式：說明文字依目前語言產生
 // 對應 codexAppClient.ts 的 MODE_POLICY
 const CODEX_MODES = (): ModeOption[] => [
-  { id: 'auto', name: 'auto', description: t('工作目錄內自動編輯與執行，超出範圍時詢問') },
-  { id: 'read-only', name: 'read-only', description: t('唯讀，修改檔案或執行指令前詢問') },
-  { id: 'full-auto', name: 'full-auto', description: t('工作目錄內自動執行，不詢問') },
-  { id: 'bypass', name: 'bypass', description: t('跳過所有核准與沙盒限制') },
-  { id: 'default', name: 'default', description: t('使用 Codex 設定檔（config.toml）') }
+  { id: 'ask', name: 'Ask for approval', description: t('沙盒保護，修改檔案或執行指令前先詢問核准') },
+  { id: 'full-auto', name: 'Approve for me', description: t('工作目錄內自動核准編輯與執行，不打擾') },
+  { id: 'bypass', name: 'Full Access', description: t('跳過所有核准與沙盒限制（完全存取）') },
+  { id: 'read-only', name: 'Read Only', description: t('唯讀，修改檔案或執行指令前詢問') }
 ]
 
 const OPENCODE_MODES = (): ModeOption[] => [
@@ -42,11 +42,20 @@ const OPENCODE_MODES = (): ModeOption[] => [
   { id: 'plan', name: 'plan', description: t('唯讀規劃模式，先分析與規劃不直接修改檔案') }
 ]
 
-export async function getProviderCapabilities(provider: ProviderId, cwd?: string): Promise<ProviderCapabilities> {
+export function clearModelCache(provider?: ProviderId): void {
+  if (!provider || provider === 'agy') cachedAgyLiveModels = null
+  if (!provider || provider === 'codex') codexModelCache = undefined
+}
+
+export async function getProviderCapabilities(
+  provider: ProviderId,
+  cwd?: string,
+  force = false
+): Promise<ProviderCapabilities> {
   if (provider === 'claude') return loadClaudeCapabilities(cwd)
-  if (provider === 'agy') return loadAgyCapabilities()
+  if (provider === 'agy') return loadAgyCapabilities(force)
   if (provider === 'opencode') return loadOpencodeCapabilities(cwd)
-  return loadCodexCapabilities()
+  return loadCodexCapabilities(force)
 }
 
 // ================================================================ Claude Code（讀取 ~/.claude/cache/model-catalog 與 settings.json）
@@ -211,7 +220,7 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
   }
 
   let defaultEffort = settingsEffort || catalogDefaultEffort
-  if (defaultModelId) {
+  if (!settingsEffort && defaultModelId) {
     const matchedDefault = models.find((m) => m.id === defaultModelId)
     if (matchedDefault?.defaultEffort) {
       defaultEffort = matchedDefault.defaultEffort
@@ -237,8 +246,8 @@ async function loadClaudeCapabilities(cwd?: string): Promise<ProviderCapabilitie
 const EFFORT_ORDER = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
 let cachedAgyLiveModels: { at: number; models: ModelOption[] } | null = null
 
-async function fetchAgyLiveModels(): Promise<ModelOption[]> {
-  if (cachedAgyLiveModels && Date.now() - cachedAgyLiveModels.at < 5 * 60 * 1000) {
+async function fetchAgyLiveModels(force = false): Promise<ModelOption[]> {
+  if (!force && cachedAgyLiveModels && Date.now() - cachedAgyLiveModels.at < 5 * 60 * 1000) {
     return cachedAgyLiveModels.models
   }
   const env = await getShellEnv()
@@ -333,7 +342,7 @@ function parseAgyRoleSpec(
   return { model: cand.id, effort: eff }
 }
 
-async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
+async function loadAgyCapabilities(force = false): Promise<ProviderCapabilities> {
   const agyDir = agyCliDir()
   let defaultModel: string | undefined
   let defaultMode = 'auto'
@@ -377,7 +386,7 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
   }
 
   // 1) 優先使用 `agy models` 即時輸出的使用者帳號模型
-  const liveModels = await fetchAgyLiveModels()
+  const liveModels = await fetchAgyLiveModels(force)
   for (const m of liveModels) addModel(m)
 
   // 2) `agy` 離線或未登入時，改用已知的 Antigravity 模型清單
@@ -536,13 +545,14 @@ async function loadAgyCapabilities(): Promise<ProviderCapabilities> {
 }
 
 function parseAgyModelLabel(label: string): { modelLabel: string; effort?: string } {
-  const effMatch = label.match(/\((None|Low|Medium|High|Extra|Max)\)\s*$/i)
+  const effMatch = label.match(/\((None|Low|Medium|High|Extra|XHigh|Max)\)\s*$/i)
   const effortMap: Record<string, string> = {
     none: 'none',
     low: 'low',
     medium: 'medium',
     high: 'high',
     extra: 'xhigh',
+    xhigh: 'xhigh',
     max: 'max'
   }
   const effort = effMatch ? effortMap[effMatch[1].toLowerCase()] : undefined
@@ -556,8 +566,8 @@ type CodexModelList = Awaited<ReturnType<CodexAppClient['listModels']>>
 let codexModelCache: { at: number; value: CodexModelList } | undefined
 
 /** 向 app-server 查詢帳號實際可用的模型（快取 10 分鐘，每次查詢要啟動一個 app-server）。 */
-async function listCodexModels(): Promise<CodexModelList | undefined> {
-  if (codexModelCache && Date.now() - codexModelCache.at < 10 * 60 * 1000) return codexModelCache.value
+async function listCodexModels(force = false): Promise<CodexModelList | undefined> {
+  if (!force && codexModelCache && Date.now() - codexModelCache.at < 10 * 60 * 1000) return codexModelCache.value
   try {
     const value = await withCodexClient((c) => c.listModels(), 15000)
     if (value.models.length) codexModelCache = { at: Date.now(), value }
@@ -567,14 +577,17 @@ async function listCodexModels(): Promise<CodexModelList | undefined> {
   }
 }
 
-async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
+async function loadCodexCapabilities(force = false): Promise<ProviderCapabilities> {
   const codexHome = codexHomeDir()
   let configuredModel: string | undefined
   let defaultEffort: string | undefined
-  let defaultMode = 'default'
+  let defaultMode = 'ask'
 
   try {
-    const toml = await fs.readFile(join(codexHome, 'config.toml'), 'utf8')
+    const rawToml = await fs.readFile(join(codexHome, 'config.toml'), 'utf8')
+    // 只取第一個 [section] 之前的頂層設定，避免誤讀 [profiles.*] 或 [projects.*]
+    const topEnd = rawToml.search(/^\s*\[/m)
+    const toml = topEnd >= 0 ? rawToml.slice(0, topEnd) : rawToml
     const mm = toml.match(/^\s*model\s*=\s*["']([^"']+)["']/m)
     if (mm?.[1]) configuredModel = mm[1].trim()
     const em = toml.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m)
@@ -587,10 +600,8 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
       defaultMode = 'bypass'
     } else if (approvalPolicy === 'never' && sandboxMode === 'workspace-write') {
       defaultMode = 'full-auto'
-    } else if (approvalPolicy === 'on-request' && sandboxMode === 'read-only') {
+    } else if (sandboxMode === 'read-only') {
       defaultMode = 'read-only'
-    } else if (approvalPolicy === 'on-request' && sandboxMode === 'workspace-write') {
-      defaultMode = 'auto'
     }
   } catch {
     /* 忽略 */
@@ -601,7 +612,7 @@ async function loadCodexCapabilities(): Promise<ProviderCapabilities> {
     if (!map.has(m.id)) map.set(m.id, m)
   }
 
-  const listed = await listCodexModels()
+  const listed = await listCodexModels(force)
   if (configuredModel) {
     const hit = listed?.models.find((m) => m.id === configuredModel)
     add(hit ?? { id: configuredModel, name: configuredModel, efforts: ['low', 'medium', 'high'] })
@@ -653,7 +664,7 @@ async function loadOpencodeCapabilities(cwd?: string): Promise<ProviderCapabilit
       }
       if (!defaultMode && typeof cfg?.default_agent === 'string') {
         const agent = cfg.default_agent.trim()
-        if (agent === 'build' || agent === 'plan') defaultMode = agent
+        if (agent) defaultMode = agent
       }
       const provObj = cfg?.providers ?? cfg?.provider
       if (provObj && typeof provObj === 'object') {
@@ -736,11 +747,20 @@ async function loadOpencodeCapabilities(cwd?: string): Promise<ProviderCapabilit
     defaultModel = nonEmbed ?? map.keys().next().value
   }
 
+  const agents = await listOpencodeAgents(cwd).catch(() => [])
+  const modes: ModeOption[] =
+    agents.length > 0
+      ? agents.map((a) => ({ id: a.id, name: a.name, description: a.description || '' }))
+      : OPENCODE_MODES()
+  if (defaultMode && !modes.some((m) => m.id === defaultMode)) {
+    defaultMode = undefined
+  }
+
   return {
     provider: 'opencode',
     defaultModel,
     defaultMode: defaultMode || 'build',
     models: [...map.values()],
-    modes: OPENCODE_MODES()
+    modes
   }
 }

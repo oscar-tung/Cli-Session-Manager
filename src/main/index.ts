@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ProviderId, SendPromptOptions, SessionMeta, SessionMenuAction, SideQuestionOptions } from '../shared/types'
 import { cancelAllCliLogins, cancelCliLogin, getAuthStatus, logoutCli, openAuthInTerminal, startCliLogin } from './auth'
 import { checkAllClis } from './cliDetect'
-import { getProviderCapabilities } from './models'
+import { clearModelCache, getProviderCapabilities } from './models'
 import { listMcp, runMcp } from './mcp'
 import { getCliUsage, listClaudeOutputStyles, listCliPlugins, readCliConfig, runCliSubcommand } from './cliCommands'
 import { SESSION_STORES } from './providers'
@@ -174,10 +174,16 @@ async function deleteSession(provider: ProviderId, id: string): Promise<void> {
   await removeMeta(provider, id)
 }
 
+function expandHome(p: string): string {
+  if (p === '~') return homedir()
+  if (/^~[\\/]/.test(p)) return join(homedir(), p.slice(2))
+  return p
+}
+
 function registerIpc() {
   ipcMain.handle('cli:check', (_e, force?: boolean) => checkAllClis(Boolean(force)))
-  ipcMain.handle('cli:capabilities', (_e, provider: ProviderId, cwd?: string) =>
-    getProviderCapabilities(provider, cwd)
+  ipcMain.handle('cli:capabilities', (_e, provider: ProviderId, cwd?: string, force?: boolean) =>
+    getProviderCapabilities(provider, cwd, Boolean(force))
   )
   ipcMain.handle('cli:mcpList', (_e, provider: ProviderId, cwd?: string) => listMcp(provider, cwd))
   ipcMain.handle('cli:mcpRun', (_e, provider: ProviderId, args: string[], cwd?: string) =>
@@ -352,8 +358,9 @@ function registerIpc() {
     if (!cleanName || /[\r\n\0]/.test(cleanName)) {
       throw new Error(t('無效的檔案名稱'))
     }
+    const expanded = expandHome(cleanName)
     const baseDir = cwd && existsSync(cwd) ? cwd : homedir()
-    const target = isAbsolute(cleanName) ? cleanName : resolve(baseDir, cleanName)
+    const target = isAbsolute(expanded) ? expanded : resolve(baseDir, expanded)
     await fs.mkdir(dirname(target), { recursive: true })
     await fs.writeFile(target, String(content ?? ''), 'utf8')
     return { path: target }
@@ -362,7 +369,7 @@ function registerIpc() {
   ipcMain.handle('shell:openPath', async (_e, targetPath: string, cwd?: string) => {
     const clean = String(targetPath || '').trim()
     if (!clean || /[\r\n\0]/.test(clean)) return t('無效的路徑')
-    const expanded = /^~[\\/]/.test(clean) ? join(homedir(), clean.slice(2)) : clean
+    const expanded = expandHome(clean)
     const baseDir = cwd && existsSync(cwd) ? cwd : homedir()
     const target = isAbsolute(expanded) ? expanded : resolve(baseDir, expanded)
     if (!existsSync(target)) return t('找不到檔案或資料夾：{0}', target)
@@ -438,11 +445,20 @@ function registerIpc() {
 
   ipcMain.on('clipboard:write', (_e, text: string) => clipboard.writeText(text))
   ipcMain.on('shell:reveal', (_e, p: string) => {
-    if (typeof p !== 'string' || !isAbsolute(p)) return
+    if (typeof p !== 'string') return
+    const expanded = expandHome(p.trim())
+    if (!isAbsolute(expanded)) return
     try {
-      if (statSync(p).isDirectory()) void shell.openPath(p)
+      const st = statSync(expanded)
+      if (st.isDirectory()) void shell.openPath(expanded)
+      else shell.showItemInFolder(expanded)
     } catch {
-      /* 忽略不存在的路徑 */
+      const parent = dirname(expanded)
+      try {
+        if (statSync(parent).isDirectory()) void shell.openPath(parent)
+      } catch {
+        /* 忽略不存在的路徑 */
+      }
     }
   })
   ipcMain.on('shell:openExternal', (_e, url: string) => {
@@ -457,7 +473,14 @@ function registerIpc() {
     if (!Notification.isSupported()) return
     const n = new Notification({ title, body })
     n.on('click', () => {
-      if (!win || win.isDestroyed()) return
+      if (!win || win.isDestroyed()) {
+        if (process.platform !== 'darwin') return
+        createWindow()
+        win?.webContents.once('did-finish-load', () => {
+          win?.webContents.send('session:focus', key)
+        })
+        return
+      }
       if (win.isMinimized()) win.restore()
       win.show()
       win.focus()
@@ -472,10 +495,21 @@ function registerIpc() {
     runner.replyPermission(key, requestId, optionId)
   })
 
-  ipcMain.handle('auth:status', (_e, provider: ProviderId) => getAuthStatus(provider))
+  const lastAuthState: Partial<Record<ProviderId, boolean>> = {}
+  ipcMain.handle('auth:status', async (_e, provider: ProviderId) => {
+    const res = await getAuthStatus(provider)
+    const prev = lastAuthState[provider]
+    lastAuthState[provider] = res.loggedIn
+    if (prev !== undefined && prev !== res.loggedIn) {
+      runner.resetProvider(provider)
+      clearModelCache(provider)
+    }
+    return res
+  })
   ipcMain.handle('auth:login', async (_e, provider: ProviderId, mode?: string, cwd?: string) => {
     const res = await startCliLogin(provider, mode, cwd)
     runner.resetProvider(provider)
+    clearModelCache(provider)
     return res
   })
   ipcMain.handle('auth:cancelLogin', (_e, provider: ProviderId) => {
@@ -484,6 +518,7 @@ function registerIpc() {
   ipcMain.handle('auth:logout', async (_e, provider: ProviderId, cwd?: string) => {
     const res = await logoutCli(provider, cwd)
     runner.resetProvider(provider)
+    clearModelCache(provider)
     return res
   })
   ipcMain.handle(
@@ -492,6 +527,8 @@ function registerIpc() {
       openAuthInTerminal(provider, action, extraArgs, cwd)
   )
 }
+
+let quitting = false
 
 app.whenReady().then(() => {
   if (process.platform === 'darwin') {
@@ -509,11 +546,22 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => {
-  runner.stopAll()
-  cancelAllCliLogins()
   if (process.platform !== 'darwin') app.quit()
+  else {
+    void runner.stopAllAsync()
+    cancelAllCliLogins()
+  }
 })
-app.on('before-quit', () => {
-  runner.stopAll()
+app.on('before-quit', (e) => {
+  if (quitting) return
+  quitting = true
   cancelAllCliLogins()
+  if (runner.hasActive()) {
+    e.preventDefault()
+    void Promise.race([runner.stopAllAsync(), new Promise<void>((r) => setTimeout(r, 1500))]).finally(() => {
+      app.quit()
+    })
+  } else {
+    runner.stopAll()
+  }
 })

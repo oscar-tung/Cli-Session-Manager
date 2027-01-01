@@ -2,6 +2,7 @@ import { existsSync, promises as fs } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
+import { extractLeadingFileRefs } from '../../shared/fileRefs'
 import { codexHome } from '../cliPaths'
 import { summarizeToolArgs } from '../toolSummary'
 import { oneLine, UUID } from '../validate'
@@ -236,19 +237,40 @@ export async function loadCodexTranscript(
   if (!target) return { messages: [] }
 
   const raw = await fs.readFile(target, 'utf8')
+  const entries: any[] = []
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      entries.push(JSON.parse(trimmed))
+    } catch {
+      /* 忽略無法解析的行 */
+    }
+  }
+
+  // 逐筆去重：舊版會同時寫出 event_msg 與 response_item，跨版本升級的對話則前半是 event_msg、後半只有 response_item
+  const seenEventUser = new Set<string>()
+  const seenEventAgent = new Set<string>()
+
   const messages: ChatMessage[] = []
   let cwd: string | undefined
   let currentAssistant: ChatMessage | null = null
 
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    let o: any
-    try {
-      o = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
+  const pushUser = (rawText: string, imageCount: number, ts?: number) => {
+    const parsed = rawText ? extractLeadingFileRefs(rawText) : { files: [], text: '' }
+    if (!parsed.text && parsed.files.length === 0 && !imageCount) return
+    currentAssistant = null
+    messages.push({
+      id: `cx-u-${messages.length}`,
+      role: 'user',
+      text: parsed.text,
+      files: parsed.files.length > 0 ? parsed.files : undefined,
+      imageCount: imageCount || undefined,
+      timestamp: ts
+    })
+  }
+
+  for (const o of entries) {
     const ts = o.timestamp ? new Date(o.timestamp).getTime() : undefined
     if ((o.type === 'session_meta' || o.type === 'turn_context') && o.payload?.cwd && !cwd) {
       cwd = o.payload.cwd
@@ -258,17 +280,46 @@ export async function loadCodexTranscript(
         (Array.isArray(o.payload.images) ? o.payload.images.length : 0) +
         (Array.isArray(o.payload.local_images) ? o.payload.local_images.length : 0)
       if (!txt && !imageCount) continue
-      currentAssistant = null
-      messages.push({
-        id: `cx-u-${messages.length}`,
-        role: 'user',
-        text: txt,
-        imageCount: imageCount || undefined,
-        timestamp: ts
-      })
+      if (txt) seenEventUser.add(txt)
+      pushUser(txt, imageCount, ts)
+    } else if (o.type === 'response_item' && o.payload?.type === 'message' && o.payload?.role === 'user') {
+      const parts = Array.isArray(o.payload.content) ? o.payload.content : []
+      const texts: string[] = []
+      let imageCount = 0
+      for (const part of parts) {
+        if (!part) continue
+        if ((part.type === 'input_text' || part.type === 'text') && typeof part.text === 'string') {
+          const cleaned = cleanUserText(part.text)
+          if (cleaned) texts.push(cleaned)
+        } else if (part.type === 'input_image' || part.type === 'image') {
+          imageCount++
+        }
+      }
+      const txt = texts.join('\n').trim()
+      if (txt && seenEventUser.has(txt)) continue
+      pushUser(txt, imageCount, ts)
     } else if (o.type === 'event_msg' && o.payload?.type === 'agent_message') {
       const txt = (o.payload.message ?? o.payload.text ?? '').trim()
       if (!txt) continue
+      seenEventAgent.add(txt)
+      if (!currentAssistant) {
+        currentAssistant = { id: `cx-a-${messages.length}`, role: 'assistant', text: txt, timestamp: ts, tools: [] }
+        messages.push(currentAssistant)
+      } else {
+        currentAssistant.text += (currentAssistant.text ? '\n\n' : '') + txt
+      }
+    } else if (
+      o.type === 'response_item' &&
+      o.payload?.type === 'message' &&
+      o.payload?.role === 'assistant'
+    ) {
+      const parts = Array.isArray(o.payload.content) ? o.payload.content : []
+      const txt = parts
+        .filter((part: any) => part && (part.type === 'output_text' || part.type === 'text') && typeof part.text === 'string')
+        .map((part: any) => part.text.trim())
+        .filter(Boolean)
+        .join('\n\n')
+      if (!txt || seenEventAgent.has(txt)) continue
       if (!currentAssistant) {
         currentAssistant = { id: `cx-a-${messages.length}`, role: 'assistant', text: txt, timestamp: ts, tools: [] }
         messages.push(currentAssistant)

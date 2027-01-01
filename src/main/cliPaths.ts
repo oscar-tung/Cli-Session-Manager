@@ -9,6 +9,17 @@ import type { ProviderId } from '../shared/types'
  * 這些位置在 Windows、macOS、Linux 上都相同。
  */
 
+let shellEnvSnapshot: NodeJS.ProcessEnv | null = null
+
+/** 由 `shellEnv.ts` 在解析完登入 shell 環境後同步更新，讓 GUI 啟動時也能讀到 `CODEX_HOME` 與 `XDG_*`。 */
+export function setShellEnvSnapshot(env: NodeJS.ProcessEnv): void {
+  shellEnvSnapshot = env
+}
+
+function readEnv(name: string): string | undefined {
+  return (shellEnvSnapshot ?? process.env)[name]
+}
+
 /** `~/.claude` */
 export function claudeDir(): string {
   return join(homedir(), '.claude')
@@ -52,7 +63,7 @@ export function claudeDesktopSessionRoots(): string[] {
   } else if (process.platform === 'darwin') {
     pushIfExists(join(homedir(), 'Library', 'Application Support', 'Claude', 'claude-code-sessions'))
   } else {
-    const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
+    const configHome = readEnv('XDG_CONFIG_HOME') || join(homedir(), '.config')
     pushIfExists(join(configHome, 'Claude', 'claude-code-sessions'))
   }
 
@@ -66,12 +77,12 @@ export function agyDir(): string {
 
 /** `$CODEX_HOME` or `~/.codex` */
 export function codexHome(): string {
-  return process.env.CODEX_HOME || join(homedir(), '.codex')
+  return readEnv('CODEX_HOME') || join(homedir(), '.codex')
 }
 
 /** OpenCode 在所有平台（包含 Windows）都使用 XDG 基礎目錄。 */
 function xdg(envVar: 'XDG_CONFIG_HOME' | 'XDG_STATE_HOME' | 'XDG_DATA_HOME', ...fallback: string[]): string {
-  const base = process.env[envVar]
+  const base = readEnv(envVar)
   return base ? join(base, 'opencode') : join(homedir(), ...fallback, 'opencode')
 }
 
@@ -108,9 +119,12 @@ export function userConfigFile(provider: ProviderId): string {
 
 /** 路徑的顯示形式：家目錄縮寫成 `~`，使用正斜線。 */
 export function tildePath(p: string): string {
-  const home = homedir()
-  const matchPrefix = p.toLowerCase().startsWith(home.toLowerCase())
-  const atBoundary = p.length === home.length || p[home.length] === '/' || p[home.length] === '\\'
-  const rel = matchPrefix && atBoundary ? '~' + p.slice(home.length) : p
-  return rel.replace(/\\/g, '/')
+  const home = homedir().replace(/\\/g, '/').replace(/\/+$/, '')
+  const norm = p.replace(/\\/g, '/')
+  const matchPrefix =
+    process.platform === 'win32'
+      ? norm.toLowerCase().startsWith(home.toLowerCase())
+      : norm.startsWith(home)
+  const atBoundary = norm.length === home.length || norm[home.length] === '/'
+  return matchPrefix && atBoundary ? '~' + norm.slice(home.length) : norm
 }

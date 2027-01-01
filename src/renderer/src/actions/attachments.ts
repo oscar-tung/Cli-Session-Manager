@@ -1,4 +1,5 @@
 /** 輸入框的圖片附件：貼上或拖放圖片時加入，送出時隨訊息帶走。 */
+import { filePathKey } from '../../../shared/fileRefs'
 import { api } from '../lib/api'
 import { composerElement } from '../lib/composer'
 import { quotePath } from '../lib/util'
@@ -61,11 +62,12 @@ export function addFileAttachments(key: string, files: File[]): number {
   if (!paths.length) return 0
   let added = 0
   updateChat(key, (c) => {
-    const seen = new Set(c.fileAttachments.map((p) => p.toLowerCase()))
+    const seen = new Set(c.fileAttachments.map(filePathKey))
     for (const p of paths) {
       if (c.fileAttachments.length >= MAX_FILES) break
-      if (seen.has(p.toLowerCase())) continue
-      seen.add(p.toLowerCase())
+      const pk = filePathKey(p)
+      if (seen.has(pk)) continue
+      seen.add(pk)
       c.fileAttachments.push(p)
       added++
     }

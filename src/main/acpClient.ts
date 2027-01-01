@@ -238,7 +238,7 @@ export class AcpClient {
       if (msg.method === 'session/request_permission') {
         this.handlePermissionRequest(msg.id, msg.params)
       } else {
-        this.respond(msg.id, {})
+        this.respondError(msg.id, `Unsupported ACP method: ${msg.method}`)
       }
       return
     }
@@ -249,10 +249,19 @@ export class AcpClient {
     }
   }
 
+  private respondError(id: string | number, message: string): void {
+    try {
+      this.sendRaw({ id, error: { code: -32601, message } })
+    } catch {
+      /* 程序已結束 */
+    }
+  }
+
   private handlePermissionRequest(rpcId: string | number, params: any): void {
     const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : ''
     const key = this.sessionToKey.get(sessionId)
-    if (!key) {
+    const st = key ? this.activeKeys.get(key) : undefined
+    if (!key || !st || st.stopped) {
       this.respond(rpcId, { outcome: { outcome: 'cancelled' } })
       return
     }
@@ -322,7 +331,8 @@ export class AcpClient {
     }
 
     const key = this.sessionToKey.get(sessionId)
-    if (!key) return
+    const st = key ? this.activeKeys.get(key) : undefined
+    if (!key || !st || st.stopped) return
     if (kind === 'agent_thought_chunk') {
       const text = extractContentText(upd.content)
       if (text) this.emit({ type: 'thinking_delta', key, delta: text })
@@ -400,9 +410,11 @@ export class AcpClient {
         try {
           sessionRes = await requestWithDirs('session/load', { sessionId: targetSid, cwd, mcpServers: [] })
           sessionId = targetSid
-        } catch {
-          sessionRes = await requestWithDirs('session/new', { cwd, mcpServers: [] })
-          sessionId = String(sessionRes?.sessionId || '')
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err)
+          this.emit({ type: 'error', key, message: t('無法接續對話 {0}：{1}', targetSid, reason) })
+          this.emit({ type: 'done', key, exitCode: 1 })
+          return
         }
       }
     }
@@ -554,14 +566,22 @@ export class AcpClient {
     }
   }
 
-  async stop(key: string): Promise<void> {
+  hasActive(): boolean {
+    return Boolean(this.proc) || this.activeKeys.size > 0
+  }
+
+  async stop(keyOrSid: string): Promise<void> {
+    const key = this.keySessions.has(keyOrSid) ? keyOrSid : (this.sessionToKey.get(keyOrSid) ?? keyOrSid)
     const state = this.activeKeys.get(key)
     this.clearKeyPendingPerms(key, true)
     if (!state) return
     state.stopped = true
     this.notify('session/cancel', { sessionId: state.sessionId })
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 1500)
+      const timer = setTimeout(() => {
+        if (this.activeKeys.get(key) === state) this.activeKeys.delete(key)
+        resolve()
+      }, 1500)
       const prev = state.onDone
       state.onDone = () => {
         clearTimeout(timer)
@@ -571,10 +591,12 @@ export class AcpClient {
     })
   }
 
-  forget(key: string): void {
+  forget(keyOrSid: string): void {
+    const key = this.keySessions.has(keyOrSid) ? keyOrSid : (this.sessionToKey.get(keyOrSid) ?? keyOrSid)
     const sid = this.keySessions.get(key)
     this.keySessions.delete(key)
     if (sid && this.sessionToKey.get(sid) === key) this.sessionToKey.delete(sid)
+    if (this.sessionToKey.get(keyOrSid) === key) this.sessionToKey.delete(keyOrSid)
     this.keyDefaultModes.delete(key)
     this.keyAppliedModes.delete(key)
     this.keyDefaultModels.delete(key)
@@ -596,13 +618,21 @@ export class AcpClient {
     await this.ensureReady()
     const resolvedCwd = cwd && existsSync(cwd) ? cwd : homedir()
     const validDirs = normalizeExtraDirs(extraDirs)
-    const params: Record<string, unknown> = {
+    const baseParams: Record<string, unknown> = {
       sessionId,
       cwd: resolvedCwd,
-      mcpServers: [],
-      ...(validDirs.length ? { additionalDirectories: validDirs } : {})
+      mcpServers: []
     }
-    const res = await this.request('session/fork', params)
+    let res: any
+    if (validDirs.length > 0) {
+      try {
+        res = await this.request('session/fork', { ...baseParams, additionalDirectories: validDirs })
+      } catch {
+        res = await this.request('session/fork', baseParams)
+      }
+    } else {
+      res = await this.request('session/fork', baseParams)
+    }
     const forkedId = String(res?.sessionId || '')
     if (!forkedId) {
       throw new Error(t('建立分支失敗：CLI 未回傳新對話 ID'))

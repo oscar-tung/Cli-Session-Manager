@@ -42,6 +42,7 @@ export interface ModeOption {
 
 export interface ProviderCapabilities {
   provider: ProviderId
+  /** CLI 預設模型的顯示名稱（供 UI 顯示用；實際傳給 CLI 的模型 ID 請使用 defaultModelId）。 */
   defaultModel?: string
   /** CLI 官方／帳號預設模型 ID（例如 Claude 的 `claude-sonnet-5-6`）。 */
   defaultModelId?: string
@@ -368,7 +369,7 @@ export interface Api {
   setLang(lang: Lang): Promise<void>
   platform: NodeJS.Platform
   checkClis(force?: boolean): Promise<Record<ProviderId, CliStatus>>
-  getCapabilities(provider: ProviderId, cwd?: string): Promise<ProviderCapabilities>
+  getCapabilities(provider: ProviderId, cwd?: string, force?: boolean): Promise<ProviderCapabilities>
   mcpList(provider: ProviderId, cwd?: string): Promise<{ servers: McpServerInfo[]; raw: string; code: number }>
   mcpRun(provider: ProviderId, args: string[], cwd?: string): Promise<McpRunResult>
   runCliCommand(provider: ProviderId, args: string[], cwd?: string): Promise<McpRunResult>

@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { extractLeadingFileRefs, fileExtBadge } from '../../../shared/fileRefs'
+import { extractLeadingFileRefs, fileExtBadge, filePathKey } from '../../../shared/fileRefs'
 import type { ChatMessage, ToolCallItem } from '../../../shared/types'
 import { api } from '../lib/api'
 import { injectStreamCursor, renderMarkdown, splitMarkdownBlocks } from '../lib/markdown'
@@ -174,9 +174,9 @@ const MessageRow = memo(function MessageRow({ m, lang }: { m: ChatMessage; lang:
     const files: string[] = []
     const seen = new Set<string>()
     for (const f of [...(m.files ?? []), ...parsed.files]) {
-      const lower = f.toLowerCase()
-      if (seen.has(lower)) continue
-      seen.add(lower)
+      const k = filePathKey(f)
+      if (seen.has(k)) continue
+      seen.add(k)
       files.push(f)
     }
     const bodyText = parsed.text

@@ -110,10 +110,11 @@ async function parseSession(
     }
 
     if (stat.size > scannedHeadBytes) {
-      const tailLen = Math.min(stat.size - scannedHeadBytes, TAIL_BYTES)
+      const tailStart = Math.max(scannedHeadBytes - 256, stat.size - TAIL_BYTES)
+      const tailLen = stat.size - tailStart
       const tb = Buffer.alloc(tailLen)
-      await fh.read(tb, 0, tailLen, stat.size - tailLen)
-      scan(tb.toString('utf8'), true, false)
+      await fh.read(tb, 0, tailLen, tailStart)
+      scan(tb.toString('utf8'), tailStart > 0, false)
     }
   } finally {
     await fh.close()
@@ -326,12 +327,14 @@ export async function loadClaudeTranscript(
 
     if (o.type === 'user' && o.message?.role === 'user') {
       const content = o.message.content
-      // 略過純 tool_result 的使用者回合（改為把對應的工具呼叫標記為完成）
-      if (Array.isArray(content) && content.every((p: any) => p?.type === 'tool_result')) {
+      if (Array.isArray(content)) {
         for (const p of content) {
-          markToolStatus(messages, p.tool_use_id, Boolean(p.is_error))
+          if (p?.type === 'tool_result' && p.tool_use_id) {
+            markToolStatus(messages, p.tool_use_id, Boolean(p.is_error))
+          }
         }
-        continue
+        // 略過純 tool_result 的使用者回合
+        if (content.every((p: any) => p?.type === 'tool_result')) continue
       }
       const rawText = stripSystemReminders(rawClaudeUserText(content)).trim()
       if (rawText.startsWith('<task-notification>')) {

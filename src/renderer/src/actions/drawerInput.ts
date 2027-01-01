@@ -1,11 +1,12 @@
 /** 開啟中面板的選取、鍵盤導覽與按鈕動作。 */
+import { isImmediateCliCommand } from '../../../shared/cliCommands'
 import { providerName } from '../../../shared/providers'
 import { api } from '../lib/api'
 import { composerElement, focusComposer } from '../lib/composer'
 import { resolveOrchSelection } from '../lib/util'
 import { closeDrawer, getChat, getState, mutate, selectActiveChat, showToast, updateChat, type ChatViewState } from '../store'
 import { ensureCapabilities } from './capabilities'
-import { createForkedChat, openSession, reloadChatTranscript, setChatOption, startNewSession } from './chat'
+import { createForkedChat, openSession, persistCodexMode, reloadChatTranscript, setChatOption, startNewSession } from './chat'
 import {
   commitOrchestratorSelection,
   cycleOrchField,
@@ -68,18 +69,41 @@ export async function chooseDrawerChoice(c: ChatViewState, idx: number): Promise
       showToast(t('已切換模型：{0}', modelLabel(c, val)))
       return
     }
-    case 'mode':
+    case 'mode': {
       setChatOption(c.key, 'mode', val)
       closeDrawer()
-      showToast(t('已切換模式：{0}', val))
+      const modeLabel = getState().capabilities[c.provider]?.modes.find((m) => m.id === val)?.name || val
+      if (c.provider === 'codex') {
+        try {
+          await persistCodexMode(val, c.cwd)
+          showToast(t('已切換權限模式：{0}（已寫入 config.toml）', modeLabel))
+        } catch (e) {
+          showToast(t('寫入設定檔失敗：{0}', (e as Error).message), true)
+        }
+        return
+      }
+      showToast(t('已切換模式：{0}', modeLabel))
       return
+    }
     case 'effort':
       setChatOption(c.key, 'effort', val)
       closeDrawer()
       showToast(t('已切換思考強度：{0}', val || t('預設')))
       return
     case 'session': {
-      const hit = getState().sessions[c.provider].find((s) => s.id === val)
+      const fromList = getState().sessions[c.provider].find((s) => s.id === val)
+      const fromSub = d.subagentThreads?.find((th) => th.id === val)
+      const hit =
+        fromList ??
+        (fromSub
+          ? {
+              id: fromSub.id,
+              provider: c.provider,
+              title: fromSub.title,
+              cwd: fromSub.cwd,
+              updatedAt: fromSub.updatedAt ?? Date.now()
+            }
+          : undefined)
       closeDrawer()
       if (hit) {
         openSession(hit)
@@ -250,6 +274,13 @@ export async function chooseDrawerChoice(c: ChatViewState, idx: number): Promise
       return
     case 'agent':
       closeDrawer()
+      // 若為專案自訂代理（尚未在預設能力清單中），先補進 capabilities.modes 以免被 chatModeOverride 過濾掉
+      mutate((s) => {
+        const cap = s.capabilities[c.provider]
+        if (cap && !cap.modes.some((m) => m.id === val)) {
+          cap.modes = [...cap.modes, { id: val, name: val, description: '' }]
+        }
+      })
       setChatOption(c.key, 'mode', val)
       showToast(t('已切換代理：{0}', val))
       return
@@ -291,7 +322,14 @@ export async function chooseDrawerChoice(c: ChatViewState, idx: number): Promise
       return
     case 'help':
       closeDrawer()
-      void sendCurrentPrompt(`/${val}`)
+      if (isImmediateCliCommand(c.provider, val)) {
+        void sendCurrentPrompt(`/${val}`)
+      } else {
+        updateChat(c.key, (chat) => {
+          chat.draft = `/${val} `
+        })
+        focusComposer(true)
+      }
       return
   }
 }
@@ -328,6 +366,12 @@ export async function handleDrawerAction(actId: string): Promise<void> {
       return openDoctorDrawer(c)
     case 'config-file':
       return openConfigDrawer(c, 'file')
+    case 'open-config':
+      if (d.configPath) {
+        const err = await api.openPath(d.configPath)
+        if (err) showToast(err, true)
+      }
+      return
     case 'reveal-config':
       if (d.configPath) api.revealFolder(d.configPath)
       return

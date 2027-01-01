@@ -180,8 +180,8 @@ export function toggleSelected(id: string): void {
 // ---------------------------------------------------------------- 確認對話框
 let confirmResolve: ((ok: boolean) => void) | null = null
 
-/** 顯示刪除確認對話框；確認時 resolve 為 true。 */
-function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
+/** 顯示確認對話框；確認時 resolve 為 true。 */
+export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
   confirmResolve?.(false)
   mutate((s) => {
     s.confirm = opts

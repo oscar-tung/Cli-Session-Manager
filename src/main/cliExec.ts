@@ -49,6 +49,6 @@ export async function execCliCapture(
       out += e.message
       finish(1)
     })
-    child.on('close', (code) => finish(code ?? 0))
+    child.on('close', (code, signal) => finish(code ?? (signal ? 1 : 0)))
   })
 }

@@ -16,7 +16,7 @@ import { saveImagesToTemp } from './attachments'
 import { resolveCliBinary } from './cliDetect'
 import { DETACHED_GROUP, killTree, withTimeout } from './procUtil'
 import { getShellEnv } from './shellEnv'
-import { oneLine, SAFE_ID, SAFE_TOKEN } from './validate'
+import { oneLine, SAFE_ID, SAFE_MODEL_ID, SAFE_TOKEN } from './validate'
 
 /** Codex 的 /init：請 Codex 為專案建立 AGENTS.md。 */
 const INIT_PROMPT =
@@ -45,6 +45,7 @@ interface ActiveTurn {
   turnId?: string
   stopped?: boolean
   finished?: boolean
+  hadError?: boolean
   /** 本輪是否已送出過文字，用來在多段 agentMessage 之間補空行。 */
   wroteText: boolean
   lastTextItem?: string
@@ -57,6 +58,7 @@ interface ActiveTurn {
 
 /** 各模式對應的核准策略與沙盒；default 表示不覆寫，沿用 config.toml。 */
 const MODE_POLICY: Record<string, { approvalPolicy: string; sandbox: string } | undefined> = {
+  ask: { approvalPolicy: 'untrusted', sandbox: 'workspace-write' },
   'read-only': { approvalPolicy: 'on-request', sandbox: 'read-only' },
   auto: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
   'full-auto': { approvalPolicy: 'never', sandbox: 'workspace-write' },
@@ -104,6 +106,9 @@ export class CodexAppClient {
       reject: (err: Error) => void
     }
   >()
+
+  private appsCache?: { at: number; items: CodexAppItem[] }
+  private appsInflight?: Promise<CodexAppItem[]>
 
   constructor(private emit: (ev: StreamEvent) => void = () => {}) {}
 
@@ -176,7 +181,10 @@ export class CodexAppClient {
     }
     this.pendingPerms.clear()
     for (const [key, turn] of this.active) {
-      if (!turn.stopped) this.emit({ type: 'error', key, message: err.message })
+      if (!turn.stopped) {
+        turn.hadError = true
+        this.emit({ type: 'error', key, message: err.message })
+      }
       turn.finish()
     }
     this.active.clear()
@@ -257,42 +265,22 @@ export class CodexAppClient {
   // ---------------------------------------------------------------- server 發起的請求（權限）
   private handleServerRequest(rpcId: string | number, method: string, params: any): void {
     const threadId = String(params.threadId || '')
-    const side = this.sideCollectors.get(threadId)
-    if (side) {
-      if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
-        const itemId = String(params.itemId || '')
-        if (side.lastItem && side.lastItem !== itemId && side.text) side.text += '\n\n'
-        side.lastItem = itemId
-        side.text += params.delta
-        side.streamedItems.add(itemId)
-      } else if (method === 'item/completed' && params.item?.type === 'agentMessage') {
-        const itemId = String(params.item.id || '')
-        if (!side.streamedItems.has(itemId) && typeof params.item.text === 'string' && params.item.text) {
-          if (side.lastItem && side.lastItem !== itemId && side.text) side.text += '\n\n'
-          side.lastItem = itemId
-          side.text += params.item.text
-        }
-      } else if (method === 'error' && !params.willRetry) {
-        this.sideCollectors.delete(threadId)
-        side.reject(new Error(String(params.error?.message || t('執行發生錯誤'))))
-      } else if (method === 'turn/completed') {
-        this.sideCollectors.delete(threadId)
-        const tInfo = params.turn ?? {}
-        if (tInfo.status === 'failed' && tInfo.error?.message && !side.text) {
-          side.reject(new Error(String(tInfo.error.message)))
-        } else {
-          side.resolve(side.text)
-        }
-      }
+    if (this.sideCollectors.has(threadId)) {
+      this.respondError(rpcId, t('旁支提問不支援互動式確認請求'))
       return
     }
 
     const key = this.threadToKey.get(threadId)
+    const turn = key ? this.active.get(key) : undefined
     const isCommand = method === 'item/commandExecution/requestApproval'
     const isFile = method === 'item/fileChange/requestApproval'
-    if (!key || (!isCommand && !isFile)) {
-      // 其他互動（例如 MCP elicitation、要求使用者輸入）目前不支援
-      this.respondError(rpcId, t('CLI Session Manager 不支援此請求'))
+    if (!key || !turn || turn.stopped || (!isCommand && !isFile)) {
+      if (isCommand || isFile) {
+        this.respond(rpcId, { decision: 'cancel' })
+      } else {
+        // 其他互動（例如 MCP elicitation、要求使用者輸入）目前不支援
+        this.respondError(rpcId, t('CLI Session Manager 不支援此請求'))
+      }
       return
     }
 
@@ -405,16 +393,18 @@ export class CodexAppClient {
       }
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
-        if (typeof params.delta === 'string') this.emit({ type: 'thinking_delta', key, delta: params.delta })
+        if (turn && !turn.stopped && typeof params.delta === 'string') {
+          this.emit({ type: 'thinking_delta', key, delta: params.delta })
+        }
         return
       case 'item/reasoning/summaryPartAdded':
-        this.emit({ type: 'thinking_delta', key, delta: '\n\n' })
+        if (turn && !turn.stopped) this.emit({ type: 'thinking_delta', key, delta: '\n\n' })
         return
       case 'item/started':
-        this.onItem(key, params.item, false)
+        if (turn && !turn.stopped) this.onItem(key, params.item, false)
         return
       case 'item/completed':
-        this.onItem(key, params.item, true)
+        if (turn && !turn.stopped) this.onItem(key, params.item, true)
         return
       case 'error': {
         // willRetry 的錯誤是自動重連中，不打斷使用者
@@ -438,8 +428,11 @@ export class CodexAppClient {
         if (!turn) return
         const t = params.turn ?? {}
         const message = String(t.error?.message || '').trim()
-        if (t.status === 'failed' && message && !turn.shownErrors.has(message) && !turn.stopped) {
-          this.emit({ type: 'error', key, message })
+        if (t.status === 'failed') {
+          turn.hadError = true
+          if (message && !turn.shownErrors.has(message) && !turn.stopped) {
+            this.emit({ type: 'error', key, message })
+          }
         }
         turn.finish()
         return
@@ -514,7 +507,7 @@ export class CodexAppClient {
 
     const cwd = o.cwd && existsSync(o.cwd) ? o.cwd : homedir()
     const policy = o.mode ? MODE_POLICY[o.mode] : undefined
-    const model = o.model && SAFE_TOKEN.test(o.model) ? o.model : undefined
+    const model = o.model && SAFE_MODEL_ID.test(o.model) ? o.model : undefined
     const effort = o.effort && SAFE_TOKEN.test(o.effort) ? o.effort : undefined
 
     let threadId = this.keyThreads.get(key)
@@ -563,11 +556,6 @@ export class CodexAppClient {
     const turnSandbox = policy?.sandbox ?? (needModeRestore ? def.sandbox : undefined)
     const turnModel = model ?? (needModelRestore ? def.model : undefined)
     const turnEffort = effort ?? (needEffortRestore ? def.effort : undefined)
-    this.keyOverridden.set(key, {
-      mode: Boolean(policy),
-      model: Boolean(model),
-      effort: Boolean(effort)
-    })
 
     // Codex 的 slash 指令是它的終端機介面實作的，這裡對應到 app-server 的操作
     const slash = o.prompt?.trim().match(/^\/(compact|review|init)(?:\s+([\s\S]*))?$/)
@@ -617,6 +605,11 @@ export class CodexAppClient {
         const prevCwd = this.keyCwds.get(key)
         const cwdChanged = prevCwd !== cwd
         if (cwdChanged) this.keyCwds.set(key, cwd)
+        this.keyOverridden.set(key, {
+          mode: Boolean(policy),
+          model: Boolean(model),
+          effort: Boolean(effort)
+        })
         res = await this.request('turn/start', {
           threadId,
           input,
@@ -632,16 +625,22 @@ export class CodexAppClient {
         void this.request('turn/interrupt', { threadId, turnId: turnState.turnId }).catch(() => {})
       }
     } catch (err) {
+      turnState.hadError = true
       const message = err instanceof Error ? err.message : String(err)
       if (!turnState.stopped) this.emit({ type: 'error', key, message })
       turnState.finish()
     }
 
     await done
-    this.emit({ type: 'done', key, exitCode: turnState.shownErrors.size > 0 ? 1 : 0 })
+    this.emit({ type: 'done', key, exitCode: turnState.hadError || turnState.shownErrors.size > 0 ? 1 : 0 })
   }
 
-  async stop(key: string): Promise<void> {
+  hasActive(): boolean {
+    return Boolean(this.proc) || this.active.size > 0
+  }
+
+  async stop(keyOrTid: string): Promise<void> {
+    const key = this.keyThreads.has(keyOrTid) ? keyOrTid : (this.threadToKey.get(keyOrTid) ?? keyOrTid)
     const turn = this.active.get(key)
     this.clearKeyPerms(key, true)
     if (!turn || turn.finished) return
@@ -666,10 +665,12 @@ export class CodexAppClient {
     if (!turn.finished) await wait
   }
 
-  forget(key: string): void {
+  forget(keyOrTid: string): void {
+    const key = this.keyThreads.has(keyOrTid) ? keyOrTid : (this.threadToKey.get(keyOrTid) ?? keyOrTid)
     const tid = this.keyThreads.get(key)
     this.keyThreads.delete(key)
     if (tid && this.threadToKey.get(tid) === key) this.threadToKey.delete(tid)
+    if (this.threadToKey.get(keyOrTid) === key) this.threadToKey.delete(keyOrTid)
     this.keyCwds.delete(key)
     this.keyDefaults.delete(key)
     this.keyOverridden.delete(key)
@@ -846,16 +847,33 @@ export class CodexAppClient {
   }
 
   async listApps(threadId?: string): Promise<CodexAppItem[]> {
-    await this.ensureReady()
-    const res = await this.request('app/list', threadId && SAFE_ID.test(threadId) ? { threadId } : {})
-    const data: any[] = Array.isArray(res?.data) ? res.data : []
-    return data.map((a) => ({
-      id: String(a.id || ''),
-      name: String(a.name || a.id || ''),
-      description: typeof a.description === 'string' ? a.description : undefined,
-      isEnabled: a.isEnabled !== false,
-      isAccessible: Boolean(a.isAccessible)
-    }))
+    const now = Date.now()
+    if (this.appsCache && now - this.appsCache.at < 5 * 60 * 1000) return this.appsCache.items
+    if (this.appsInflight) return this.appsInflight
+    this.appsInflight = (async () => {
+      await this.ensureReady()
+      const res = await this.request('app/list', threadId && SAFE_ID.test(threadId) ? { threadId } : {})
+      const data: any[] = Array.isArray(res?.data) ? res.data : []
+      const items: CodexAppItem[] = data
+        .map((a) => ({
+          id: String(a.id || ''),
+          name: String(a.name || a.id || ''),
+          description: typeof a.description === 'string' ? a.description : undefined,
+          isEnabled: a.isEnabled !== false,
+          isAccessible: Boolean(a.isAccessible)
+        }))
+        .sort(
+          (a, b) =>
+            Number(b.isAccessible) - Number(a.isAccessible) ||
+            Number(b.isEnabled) - Number(a.isEnabled) ||
+            a.name.localeCompare(b.name)
+        )
+      this.appsCache = { at: Date.now(), items }
+      return items
+    })().finally(() => {
+      this.appsInflight = undefined
+    })
+    return this.appsInflight
   }
 
   async detectExternalImports(cwd?: string): Promise<CodexImportCandidate[]> {
@@ -984,6 +1002,8 @@ export class CodexAppClient {
   }
 
   shutdown(): void {
+    this.appsCache = undefined
+    this.appsInflight = undefined
     if (!this.proc) return
     const child = this.proc
     this.handleProcessExit(child, new Error(t('codex app-server 已關閉')))

@@ -10,7 +10,7 @@ import { getShellEnv } from './shellEnv'
 import { summarizeToolArgs } from './toolSummary'
 import { claudeNativeCommands, setNativeCommands } from './nativeCommands'
 import { normalizeExtraDirs } from './sessionOps'
-import { SAFE_ID, SAFE_TOKEN, UUID } from './validate'
+import { SAFE_ID, SAFE_MODEL_ID, SAFE_TOKEN, UUID } from './validate'
 import { t } from '../shared/i18n'
 
 type Emit = (ev: StreamEvent) => void
@@ -34,11 +34,15 @@ export class StreamRunner {
   async send(o: SendPromptOptions): Promise<void> {
     await this.stop(o.key)
 
-    if (o.provider === 'agy') {
-      return this.agyAcp.send(o)
-    }
-    if (o.provider === 'opencode') {
-      return this.opencodeAcp.send(o)
+    if (o.provider === 'agy' || o.provider === 'opencode') {
+      const client = o.provider === 'agy' ? this.agyAcp : this.opencodeAcp
+      try {
+        await client.send(o)
+      } catch (err) {
+        this.emit({ type: 'error', key: o.key, message: err instanceof Error ? err.message : String(err) })
+        this.emit({ type: 'done', key: o.key, exitCode: 1 })
+      }
+      return
     }
     if (o.provider === 'codex') {
       try {
@@ -93,6 +97,7 @@ export class StreamRunner {
     let stderrBuf = ''
     // 追蹤 Claude stream_event 中尚未完整的 tool_use 輸入 JSON 區塊
     const claudeBlocks = new Map<number, { type: string; id?: string; name?: string; json: string }>()
+    const activeToolIds = new Set<string>()
 
     const handleLine = (line: string) => {
       const trimmed = line.trim()
@@ -103,7 +108,7 @@ export class StreamRunner {
       } catch {
         return
       }
-      this.parseClaudeEvent(o.key, obj, claudeBlocks, child)
+      this.parseClaudeEvent(o.key, obj, claudeBlocks, child, activeToolIds)
     }
 
     child.stdout?.setEncoding('utf8')
@@ -128,25 +133,33 @@ export class StreamRunner {
       closed = true
       if (stdoutBuf.trim()) handleLine(stdoutBuf)
       const wasActive = this.procs.get(o.key) === child
-      if (wasActive) this.procs.delete(o.key)
-      this.clearClaudePerms(o.key)
-      if (code !== 0 && wasActive) {
-        const cleanErr = stderrBuf
-          .split(/\r?\n/)
-          .filter((l) => l.trim() && !l.includes('no stdin data received'))
-          .join('\n')
-          .trim()
-        if (cleanErr) this.emit({ type: 'error', key: o.key, message: cleanErr })
+      if (wasActive) {
+        this.procs.delete(o.key)
+        this.clearClaudePerms(o.key)
+        for (const tid of activeToolIds) {
+          this.emit({ type: 'tool_done', key: o.key, id: tid })
+        }
+        activeToolIds.clear()
+        if (code !== 0) {
+          const cleanErr = stderrBuf
+            .split(/\r?\n/)
+            .filter((l) => l.trim() && !l.includes('no stdin data received'))
+            .join('\n')
+            .trim()
+          if (cleanErr) this.emit({ type: 'error', key: o.key, message: cleanErr })
+        }
+        this.emit({ type: 'done', key: o.key, exitCode: code })
       }
-      this.emit({ type: 'done', key: o.key, exitCode: code })
     }
 
     child.on('error', (err) => {
-      this.emit({ type: 'error', key: o.key, message: err.message })
+      if (this.procs.get(o.key) === child) {
+        this.emit({ type: 'error', key: o.key, message: err.message })
+      }
       if (child.pid === undefined) finish(1)
     })
 
-    child.on('close', (code) => finish(code ?? 0))
+    child.on('close', (code, signal) => finish(code ?? (signal ? 1 : 0)))
   }
 
   // ---------------------------------------------------------------- Claude stream-json 解析
@@ -154,7 +167,8 @@ export class StreamRunner {
     key: string,
     obj: any,
     blocks: Map<number, { type: string; id?: string; name?: string; json: string }>,
-    child: ChildProcess
+    child: ChildProcess,
+    activeToolIds: Set<string>
   ) {
     if (obj.type === 'control_request' && obj.request?.subtype === 'can_use_tool') {
       const requestId = String(obj.request_id || '')
@@ -225,7 +239,9 @@ export class StreamRunner {
         const cb = ev.content_block
         blocks.set(ev.index, { type: cb.type, id: cb.id, name: cb.name, json: '' })
         if (cb.type === 'tool_use' && cb.name) {
-          this.emit({ type: 'tool_start', key, id: cb.id || `t-${ev.index}`, name: cb.name })
+          const tid = cb.id || `t-${ev.index}`
+          activeToolIds.add(tid)
+          this.emit({ type: 'tool_start', key, id: tid, name: cb.name })
         }
       } else if (ev.type === 'content_block_delta' && ev.delta) {
         if (ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string') {
@@ -243,7 +259,6 @@ export class StreamRunner {
           if (summary) {
             this.emit({ type: 'tool_start', key, id: b.id || `t-${ev.index}`, name: b.name, summary })
           }
-          this.emit({ type: 'tool_done', key, id: b.id || `t-${ev.index}` })
         }
         blocks.delete(ev.index)
       }
@@ -252,6 +267,7 @@ export class StreamRunner {
     if (obj.type === 'user' && Array.isArray(obj.message?.content)) {
       for (const p of obj.message.content) {
         if (p?.type === 'tool_result' && p.tool_use_id) {
+          activeToolIds.delete(p.tool_use_id)
           this.emit({ type: 'tool_done', key, id: p.tool_use_id, isError: Boolean(p.is_error) })
         }
       }
@@ -392,6 +408,10 @@ export class StreamRunner {
     return this.codexApp
   }
 
+  hasActive(): boolean {
+    return this.procs.size > 0 || this.agyAcp.hasActive() || this.opencodeAcp.hasActive() || this.codexApp.hasActive()
+  }
+
   stopAll(): void {
     this.agyAcp.shutdown()
     this.opencodeAcp.shutdown()
@@ -399,6 +419,17 @@ export class StreamRunner {
     for (const [k] of this.procs) {
       void this.stop(k)
     }
+  }
+
+  async stopAllAsync(): Promise<void> {
+    this.agyAcp.shutdown()
+    this.opencodeAcp.shutdown()
+    this.codexApp.shutdown()
+    const pending: Promise<void>[] = []
+    for (const [k] of this.procs) {
+      pending.push(this.stop(k))
+    }
+    await Promise.all(pending)
   }
 }
 
@@ -424,7 +455,7 @@ function buildClaudeArgs(o: SendPromptOptions): string[] {
   } else if (o.newSessionId && SAFE_ID.test(o.newSessionId)) {
     args.push('--session-id', o.newSessionId)
   }
-  if (o.model && SAFE_TOKEN.test(o.model)) args.push('--model', o.model)
+  if (o.model && SAFE_MODEL_ID.test(o.model)) args.push('--model', o.model)
   if (o.mode && SAFE_TOKEN.test(o.mode)) args.push('--permission-mode', o.mode)
   if (o.effort && SAFE_TOKEN.test(o.effort)) args.push('--effort', o.effort)
   for (const dir of normalizeExtraDirs(o.extraDirs)) {

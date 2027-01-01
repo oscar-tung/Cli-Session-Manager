@@ -13,7 +13,7 @@ import { t } from '../shared/i18n'
 const MODE_HINT_BY_PROVIDER: Record<ProviderId, string> = {
   claude: '[default|auto|acceptEdits|plan|dontAsk|bypassPermissions]',
   agy: '[default|accept-edits|auto|plan]',
-  codex: '[auto|read-only|full-auto|bypass|default]',
+  codex: '[ask|full-auto|bypass|read-only]',
   opencode: '[build|plan]'
 }
 
@@ -21,7 +21,7 @@ function buildProviderCommands(provider: ProviderId): SlashSkill[] {
   return listProviderCommands(provider).map(({ cmd, isAppExtra }) => ({
     name: cmd.name,
     argsHint:
-      cmd.name === 'mode' || cmd.name === 'permissions'
+      cmd.name === 'mode' || (provider === 'codex' && cmd.name === 'permissions')
         ? MODE_HINT_BY_PROVIDER[provider]
         : cmd.argsHint && t(cmd.argsHint),
     description:

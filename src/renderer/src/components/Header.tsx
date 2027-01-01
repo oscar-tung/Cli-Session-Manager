@@ -17,6 +17,12 @@ export function Header() {
     const chat = selectActiveChat(s)
     return chat ? currentMode(s, chat) : ''
   })
+  const modeLabel = useStore((s) => {
+    const chat = selectActiveChat(s)
+    if (!chat) return ''
+    const m = currentMode(s, chat)
+    return s.capabilities[chat.provider]?.modes.find((opt) => opt.id === m)?.name ?? m
+  })
   const installed = useStore((s) => {
     const chat = selectActiveChat(s)
     return chat ? isInstalled(s, chat.provider) : false
@@ -28,7 +34,7 @@ export function Header() {
     providerName(provider),
     cwd ? shortPath(cwd) : '',
     session?.id ?? sessionId ?? t('新對話'),
-    `mode: ${mode}`,
+    `mode: ${modeLabel || mode}`,
     running ? t('執行中…') : ''
   ]
     .filter(Boolean)

@@ -31,7 +31,7 @@ import {
 } from '../store'
 import { ensureCapabilities } from './capabilities'
 import { ensureSkillsLoaded, openSession, reloadChatTranscript } from './chat'
-import { detectClis, refresh } from './sessions'
+import { confirmDialog, detectClis, refresh } from './sessions'
 import { t } from '../../../shared/i18n'
 
 function setDrawer(state: DrawerState): void {
@@ -144,6 +144,15 @@ export function commitOrchestratorSelection(c: ChatViewState, draft: Orchestrato
   })
   closeDrawer()
   showToast(t('已切換 Orchestrator：{0}', formatOrchSummary(getState().capabilities[c.provider], sel, true)))
+  if (c.provider === 'agy') {
+    const fmt = (model: string, effort: string) => (effort ? `${model} (${effort})` : model)
+    void Promise.all([
+      api.setCliSetting('agy', 'orchestrator.planner', fmt(sel.plannerModel, sel.plannerEffort)),
+      api.setCliSetting('agy', 'orchestrator.executor', fmt(sel.executorModel, sel.executorEffort))
+    ])
+      .then(() => ensureCapabilities('agy', true, c.cwd))
+      .catch(() => {})
+  }
 }
 
 // ---------------------------------------------------------------- model / mode / effort
@@ -188,10 +197,11 @@ export async function openModeDrawer(c: ChatViewState): Promise<void> {
   if (getState().activeKey !== c.key) return
   c = getChat(c.key) ?? c
   const curMode = currentMode(getState(), c)
+  const curLabel = cap.modes.find((x) => x.id === curMode)?.name || curMode
   const choices: PickerChoice[] = cap.modes.map((x) => ({
     kind: 'mode',
     value: x.id,
-    label: x.id,
+    label: x.name || x.id,
     description: x.description,
     active: curMode === x.id
   }))
@@ -200,8 +210,11 @@ export async function openModeDrawer(c: ChatViewState): Promise<void> {
     id: 'mode',
     kind: 'picker',
     pickerKind: 'mode',
-    title: t('選擇模式'),
-    sub: t('目前：{0}（僅套用於本對話，新對話自動同步 CLI 預設）', curMode),
+    title: c.provider === 'codex' ? t('權限模式（/permissions）') : t('選擇模式'),
+    sub:
+      c.provider === 'codex'
+        ? t('目前：{0}（切換後會同步寫入 Codex config.toml）', curLabel)
+        : t('目前：{0}（僅套用於本對話，新對話自動同步 CLI 預設）', curLabel),
     choices,
     index: Math.max(0, choices.findIndex((ch) => ch.active))
   })
@@ -463,6 +476,8 @@ export function openStatusDrawer(c: ChatViewState): void {
   const modelText = orch
     ? `Orchestrator (${formatOrchSummary(cap, resolveOrchSelection(cap, c.orchestrator), true)})`
     : modelLabel(c, c.model)
+  const activeOpt = findCurrentModelOption(cap, c.model)
+  const validEffort = c.effort && activeOpt?.efforts?.includes(c.effort) ? c.effort : ''
   const rows: [string, string][] = [
     ['CLI', `${providerName(c.provider)}${st?.version ? ` (${st.version})` : ''}`],
     ['Session ID', c.sessionId ?? c.newSessionId ?? t('新對話')],
@@ -470,7 +485,7 @@ export function openStatusDrawer(c: ChatViewState): void {
     ...(c.extraDirs.length > 0 ? [[t('附加目錄'), c.extraDirs.map(shortPath).join(', ')] as [string, string]] : []),
     [t('模型'), modelText],
     [t('執行模式'), currentMode(s, c)],
-    [t('思考強度'), orch ? t('由 Planner / Executor 個別設定') : c.effort || t('預設')],
+    [t('思考強度'), orch ? t('由 Planner / Executor 個別設定') : validEffort || t('預設')],
     [t('狀態'), c.running ? t('執行中…') : t('待命')],
     [t('對話統計'), t('{0} 則訊息', c.messages.length)]
   ]
@@ -597,6 +612,13 @@ export async function runLoginFlow(c: ChatViewState, mode?: string): Promise<voi
 }
 
 export async function runLogoutFlow(c: ChatViewState): Promise<void> {
+  const name = providerName(c.provider)
+  const ok = await confirmDialog({
+    title: t('確定要登出 {0}？', name),
+    warn: t('登出後需要重新登入帳號才能繼續使用此 CLI。'),
+    okLabel: t('登出')
+  })
+  if (!ok) return
   if (c.provider === 'opencode') {
     await api.openAuthTerminal('opencode', 'logout', [], c.cwd)
     showToast(t('已在系統終端機開啟 OpenCode 登出選單'))
@@ -677,7 +699,9 @@ export async function openAgentsDrawer(c: ChatViewState): Promise<void> {
 export async function openSkillsDrawer(c: ChatViewState): Promise<void> {
   await ensureSkillsLoaded(c.key)
   if (getState().activeKey !== c.key) return
-  const skills = (getChat(c.key)?.skills ?? []).filter((s) => s.source !== 'command')
+  const skills = (getChat(c.key)?.skills ?? []).filter(
+    (s) => s.source === 'project' || s.source === 'user' || s.source === 'builtin'
+  )
   if (skills.length === 0) {
     showToast(t('此專案與本機尚未發現任何自訂 Skills'))
     return
@@ -861,7 +885,8 @@ export async function openConfigDrawer(c: ChatViewState, arg = ''): Promise<void
     configPath: cfg.path,
     index: 0,
     actions: [
-      { id: 'reveal-config', label: t('開啟檔案所在資料夾'), primary: true },
+      ...(cfg.exists ? [{ id: 'open-config', label: t('開啟檔案'), primary: true }] : []),
+      { id: 'reveal-config', label: t('開啟檔案所在資料夾'), primary: !cfg.exists },
       { id: 'copy', label: t('複製內容') }
     ]
   })
@@ -887,7 +912,7 @@ export async function openResumeDrawer(c: ChatViewState, arg = ''): Promise<void
   if (!getState().loaded[c.provider]) {
     showLoading(c, 'resume', t('切換對話'), t('載入對話清單中…'))
     await refresh(c.provider, true)
-    if (getState().activeKey !== c.key) return
+    if (!stillOpen(c.key, 'resume')) return
   }
   const list = getState().sessions[c.provider]
   if (arg) {
@@ -949,7 +974,7 @@ export async function openThinkingDrawer(c: ChatViewState, arg = ''): Promise<vo
   } catch {
     /* 使用未設定狀態 */
   }
-  if (getState().activeKey !== c.key) return
+  if (!stillOpen(c.key, 'thinking')) return
   setDrawer({
     chatKey: c.key,
     id: 'thinking',
@@ -978,7 +1003,7 @@ export async function openOutputStyleDrawer(c: ChatViewState, arg = ''): Promise
   }
   showLoading(c, 'output-style', t('回覆風格'), t('讀取中…'))
   const { current, styles } = await api.listClaudeOutputStyles(c.cwd)
-  if (getState().activeKey !== c.key) return
+  if (!stillOpen(c.key, 'output-style')) return
   const activeStyle = current || 'default'
   const choices: PickerChoice[] = styles.map((s) => ({
     kind: 'output-style',
@@ -1120,13 +1145,15 @@ export async function openSideQuestionDrawer(c: ChatViewState, prompt: string): 
       ((c.provider === 'claude' || c.provider === 'codex') && cap?.configuredModel && cap.defaultModelId
         ? cap.defaultModelId
         : undefined)
+    const activeOpt = findCurrentModelOption(cap, c.model)
+    const sideEffort = c.effort && activeOpt?.efforts?.includes(c.effort) ? c.effort : undefined
     const res = await api.askSideQuestion({
       provider: c.provider,
       prompt,
       sessionId: c.sessionId,
       cwd: c.cwd,
       model: sideModel,
-      effort: c.effort || undefined,
+      effort: sideEffort,
       extraDirs: c.extraDirs.length ? c.extraDirs : undefined
     })
     if (!stillOpen(c.key, 'btw')) return
@@ -1488,7 +1515,7 @@ export function openReviewDrawer(c: ChatViewState): void {
 }
 
 export async function openAppsDrawer(c: ChatViewState): Promise<void> {
-  showLoading(c, 'apps', t('連接器（/apps）'), t('載入清單中…'))
+  showLoading(c, 'apps', t('連接器（/apps）'), t('載入連接器清單中（首次查詢可能需要數十秒）…'))
   try {
     const apps = await api.codexAppsList(c.sessionId)
     if (!stillOpen(c.key, 'apps')) return
@@ -1496,14 +1523,19 @@ export async function openAppsDrawer(c: ChatViewState): Promise<void> {
       showOutput(c, 'apps', t('連接器（/apps）'), t('目前沒有可用的連接器或外掛 App。'), [])
       return
     }
+    const MAX_APPS = 200
+    const shown = apps.slice(0, MAX_APPS)
     setDrawer({
       chatKey: c.key,
       id: 'apps',
       kind: 'picker',
       pickerKind: 'app',
       title: t('連接器（/apps）'),
-      sub: t('點選或按 Enter 將連接器插入輸入框'),
-      choices: apps.map((a) => ({
+      sub:
+        apps.length > shown.length
+          ? t('顯示前 {0} 項（共 {1} 項）；點選或按 Enter 插入輸入框', shown.length, apps.length)
+          : t('點選或按 Enter 將連接器插入輸入框'),
+      choices: shown.map((a) => ({
         kind: 'app',
         value: a.id,
         label: `${a.isEnabled ? '✔' : '○'} ${a.name}`,
@@ -1550,8 +1582,9 @@ export async function openDebugConfigDrawer(c: ChatViewState): Promise<void> {
 }
 
 export async function openWarningsDrawer(c: ChatViewState): Promise<void> {
+  showLoading(c, 'warnings', t('Codex 警告訊息（/warnings）'), t('讀取中…'))
   const list = await api.codexWarnings()
-  if (getState().activeKey !== c.key) return
+  if (!stillOpen(c.key, 'warnings')) return
   setDrawer({
     chatKey: c.key,
     id: 'warnings',
@@ -1614,6 +1647,7 @@ export async function openSubagentsDrawer(c: ChatViewState): Promise<void> {
       pickerKind: 'session',
       title: t('關聯對話與子代理（/subagents）'),
       sub: t('點選或按 Enter 切換到該 thread'),
+      subagentThreads: threads,
       choices: threads.map((th) => ({
         kind: 'session',
         value: th.id,

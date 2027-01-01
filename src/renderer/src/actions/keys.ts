@@ -40,7 +40,7 @@ export function handlePermissionShortcut(ev: KeyboardEvent): boolean {
 function onWindowKeydown(ev: KeyboardEvent): void {
   if (ev.isComposing || ev.keyCode === 229) return
   const s = getState()
-  const mod = api.platform === 'darwin' ? ev.metaKey : ev.ctrlKey
+  const mod = api.platform === 'darwin' ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.altKey
   const slashOpen = visibleSlashItems(s).length > 0
 
   if (mod && ev.key.toLowerCase() === 'n') {

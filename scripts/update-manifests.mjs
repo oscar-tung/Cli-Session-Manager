@@ -70,6 +70,7 @@ const caskContent = `cask "cli-session-manager" do
   end
 
   zap trash: [
+    "~/Library/Application Support/CLI Session Manager",
     "~/Library/Application Support/cli-session-manager",
     "~/Library/Preferences/com.local.cli-session-manager.plist",
     "~/Library/Saved Application State/com.local.cli-session-manager.savedState",

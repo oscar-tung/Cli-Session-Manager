@@ -174,7 +174,7 @@ function onStreamEvent(ev: StreamEvent): void {
     }
     const c = getChat(key)
     if (c) void refresh(c.provider, true)
-    if (c?.queued || c?.queuedImages.length) setTimeout(() => sendQueuedPrompt(key), 60)
+    if (c?.queued || c?.queuedImages.length || c?.queuedFiles.length) setTimeout(() => sendQueuedPrompt(key), 60)
   }
 }
 

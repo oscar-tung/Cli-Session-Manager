@@ -67,6 +67,7 @@ export function Drawer() {
           // 焦點在下拉框或輸入欄時，Esc 一樣關閉面板
           if (e.key === 'Escape' && (e.target as HTMLElement).closest('select, input, textarea')) {
             e.preventDefault()
+            e.stopPropagation()
             closeDrawer()
             focusComposer()
           }

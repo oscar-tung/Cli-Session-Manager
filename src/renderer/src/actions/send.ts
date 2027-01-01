@@ -1,5 +1,5 @@
 /** 送出 prompt、CLI 風格的排隊，以及在 App 內處理的 slash 指令。 */
-import { formatFileRef } from '../../../shared/fileRefs'
+import { filePathKey, formatFileRef } from '../../../shared/fileRefs'
 import { isImmediateCliCommand, resolveCliCommand } from '../../../shared/cliCommands'
 import { providerName } from '../../../shared/providers'
 import type {
@@ -38,6 +38,7 @@ import {
   cycleChatMode,
   discardPendingChat,
   openSession,
+  persistCodexMode,
   reloadChatTranscript,
   restoreQueuedToComposer,
   setChatOption,
@@ -273,6 +274,14 @@ async function tryHandleLocalSlashCommand(c: ChatViewState, prompt: string): Pro
       }
       try {
         await api.codexArchiveThread(key, c.sessionId)
+        await stopChat(key)
+        mutate((s) => {
+          delete s.chats[key]
+          if (c.sessionId) delete s.alias[c.sessionId]
+          if (s.activeKey === key) s.activeKey = null
+          if (s.activeKeyByProvider.codex === key) s.activeKeyByProvider.codex = null
+          if (s.activeKeyByProvider.all === key) s.activeKeyByProvider.all = null
+        })
         await refresh('codex', true)
         startNewSession(c.cwd || (await api.ensureScratchDir()), 'codex')
         showToast(t('已歸檔對話並從列表移除'))
@@ -544,6 +553,7 @@ async function tryHandleLocalSlashCommand(c: ChatViewState, prompt: string): Pro
       } else {
         updateChat(key, (d) => {
           d.title = arg
+          d.customTitle = true
         })
       }
       showToast(t('已將對話重新命名為「{0}」', arg))
@@ -570,11 +580,28 @@ async function tryHandleLocalSlashCommand(c: ChatViewState, prompt: string): Pro
         return true
       }
       setChatOption(key, 'mode', hit.id)
-      showToast(t('已切換模式：{0}', hit.id))
+      const label = hit.name || hit.id
+      if (c.provider === 'codex') {
+        try {
+          await persistCodexMode(hit.id, c.cwd)
+          showToast(t('已切換權限模式：{0}（已寫入 config.toml）', label))
+        } catch (e) {
+          showToast(t('寫入設定檔失敗：{0}', (e as Error).message), true)
+        }
+        return true
+      }
+      showToast(t('已切換模式：{0}', label))
       return true
     }
     case 'plan': {
-      if (arg) return false
+      if (arg) {
+        if (c.provider === 'codex') {
+          setChatOption(key, 'mode', 'read-only')
+          void dispatchPromptToChat(key, t('請以唯讀規劃模式分析並擬定實作計畫：{0}', arg))
+          return true
+        }
+        return false
+      }
       if (cap.modes.some((x) => x.id === 'plan')) {
         setChatOption(key, 'mode', 'plan')
         showToast(t('已切換模式：plan（僅分析與規劃）'))
@@ -695,7 +722,14 @@ async function dispatchPromptToChat(
     updateChat(key, (d) => {
       if (prompt) d.queued = d.queued ? `${d.queued}\n${prompt}` : prompt
       d.queuedImages.push(...images)
-      d.queuedFiles.push(...files)
+      const seen = new Set(d.queuedFiles.map(filePathKey))
+      for (const f of files) {
+        const fk = filePathKey(f)
+        if (!seen.has(fk)) {
+          seen.add(fk)
+          d.queuedFiles.push(f)
+        }
+      }
     })
     return true
   }
@@ -812,7 +846,13 @@ export async function sendCurrentPrompt(overrideText?: string): Promise<void> {
   if (!used && (images.length || files.length)) {
     updateChat(c.key, (d) => {
       d.attachments = [...images, ...d.attachments]
-      d.fileAttachments = [...files, ...d.fileAttachments]
+      const seen = new Set<string>()
+      d.fileAttachments = [...files, ...d.fileAttachments].filter((f) => {
+        const fk = filePathKey(f)
+        if (seen.has(fk)) return false
+        seen.add(fk)
+        return true
+      })
     })
   }
 }
@@ -846,37 +886,39 @@ function buildSlashCandidates(s: AppState, c: ChatViewState, rawVal: string): Sl
   const val = rawVal.replace(/^／/, '/')
   const cap = s.capabilities[c.provider]
 
-  const argMatch = val.match(/^\/(mode|model|effort)\s+(\S[^\r\n]*)$/i)
+  const argMatch = val.match(/^\/(mode|models?|effort|permissions)\s+([^\r\n]*)$/i)
   if (argMatch && cap) {
     const sub = argMatch[1].toLowerCase()
     const q = argMatch[2].trim().toLowerCase()
-    if (sub === 'mode') {
+    if (sub === 'mode' || (c.provider === 'codex' && sub === 'permissions')) {
+      const cmdPrefix = sub === 'permissions' ? '/permissions' : '/mode'
       const cur = currentMode(s, c)
       return cap.modes
-        .filter((m) => !q || m.id.toLowerCase().includes(q))
+        .filter((m) => !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
         .map((m) => ({
-          insert: `/mode ${m.id}`,
+          insert: `${cmdPrefix} ${m.id}`,
           submitDirectly: true,
-          name: `/mode ${m.id}`,
+          name: `${cmdPrefix} ${m.name || m.id}`,
           tag: cur === m.id ? t('目前') : t('模式'),
           isCommand: true,
           description: m.description
         }))
     }
-    if (sub === 'model') {
+    if (sub === 'model' || sub === 'models') {
+      const cmdPrefix = sub === 'models' ? '/models' : '/model'
       const items: SlashCandidate[] = [
         {
-          insert: '/model default',
+          insert: `${cmdPrefix} default`,
           submitDirectly: true,
-          name: '/model default',
+          name: `${cmdPrefix} default`,
           tag: !c.model ? t('目前') : t('預設'),
           isCommand: true,
           description: cap.defaultModel ? t('使用 CLI 預設 ({0})', cap.defaultModel) : t('使用 CLI 預設模型')
         },
         ...cap.models.map((m) => ({
-          insert: `/model ${m.id}`,
+          insert: `${cmdPrefix} ${m.id}`,
           submitDirectly: true,
-          name: `/model ${m.id}`,
+          name: `${cmdPrefix} ${m.id}`,
           argsHint: m.name !== m.id ? m.name : undefined,
           tag: c.model === m.id ? t('目前') : t('模型'),
           isCommand: true,
@@ -885,17 +927,19 @@ function buildSlashCandidates(s: AppState, c: ChatViewState, rawVal: string): Sl
       ]
       return items.filter((it) => !q || it.name.toLowerCase().includes(q) || (it.argsHint ?? '').toLowerCase().includes(q))
     }
-    const activeModel = findCurrentModelOption(cap, c.model)
-    return (activeModel?.efforts ?? [])
-      .filter((e) => !q || e.toLowerCase().includes(q))
-      .map((e) => ({
-        insert: `/effort ${e}`,
-        submitDirectly: true,
-        name: `/effort ${e}`,
-        tag: c.effort === e ? t('目前') : t('強度'),
-        isCommand: true,
-        description: t('將 {0} 思考強度設為 {1}', activeModel?.name || t('模型'), e)
-      }))
+    if (sub === 'effort') {
+      const activeModel = findCurrentModelOption(cap, c.model)
+      return (activeModel?.efforts ?? [])
+        .filter((e) => !q || e.toLowerCase().includes(q))
+        .map((e) => ({
+          insert: `/effort ${e}`,
+          submitDirectly: true,
+          name: `/effort ${e}`,
+          tag: c.effort === e ? t('目前') : t('強度'),
+          isCommand: true,
+          description: t('將 {0} 思考強度設為 {1}', activeModel?.name || t('模型'), e)
+        }))
+    }
   }
 
   const cmdMatch = val.match(/^\/([^\s]*)$/)
@@ -999,7 +1043,7 @@ export function handleComposerKeydown(
     if (ev.key === 'Tab') {
       ev.preventDefault()
       // 需要參數的指令：補完名稱並保持選單開啟以輸入參數。
-      if (/^\/(model|mode|effort|mcp|plugins|plugin|rename|plan|btw|side|branch|fork|add-dir)$/i.test(cand.insert)) {
+      if (/^\/(models?|mode|effort|permissions|mcp|plugins|plugin|rename|plan|btw|side|branch|fork|add-dir)$/i.test(cand.insert)) {
         setDraft(key, `${cand.insert} `)
       } else {
         applySlashCandidate(cand)
@@ -1021,13 +1065,14 @@ export function handleComposerKeydown(
     }
     if (ev.key === 'Escape') {
       ev.preventDefault()
+      ev.stopPropagation()
       hideSlashMenu()
       return
     }
   }
 
-  // CLI 風格排隊：輸入框為空時按 ↑ 把排隊文字或圖片拉回來編輯。
-  if (ev.key === 'ArrowUp' && (c.queued || c.queuedImages.length > 0) && !c.draft) {
+  // CLI 風格排隊：輸入框為空時按 ↑ 把排隊文字、圖片或檔案拉回來編輯。
+  if (ev.key === 'ArrowUp' && (c.queued || c.queuedImages.length > 0 || c.queuedFiles.length > 0) && !c.draft) {
     ev.preventDefault()
     restoreQueuedToComposer(key)
     return

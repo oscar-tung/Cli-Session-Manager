@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import type { SideQuestionOptions } from '../shared/types'
 import { resolveCliBinary } from './cliDetect'
 import { DETACHED_GROUP, execFileWithKillTree, killTree } from './procUtil'
@@ -42,8 +42,9 @@ export function resolveExistingDir(targetPath: string, cwd?: string): string {
   if (!clean || hasControlChars(clean)) {
     throw new Error(t('無效的目錄路徑'))
   }
+  const expanded = clean === '~' ? homedir() : /^~[\\/]/.test(clean) ? join(homedir(), clean.slice(2)) : clean
   const baseDir = cwd && existsSync(cwd) ? cwd : homedir()
-  const target = isAbsolute(clean) ? resolve(clean) : resolve(baseDir, clean)
+  const target = isAbsolute(expanded) ? resolve(expanded) : resolve(baseDir, expanded)
   if (!isValidExistingDir(target)) {
     throw new Error(t('找不到目錄：{0}', target))
   }
@@ -71,7 +72,7 @@ export async function askClaudeSideQuestion(opts: SideQuestionOptions): Promise<
   if (opts.sessionId && SAFE_ID.test(opts.sessionId)) {
     args.push('--resume', opts.sessionId, '--fork-session')
   }
-  if (opts.model && SAFE_TOKEN.test(opts.model)) {
+  if (opts.model && SAFE_MODEL_ID.test(opts.model)) {
     args.push('--model', opts.model)
   }
   if (opts.effort && SAFE_TOKEN.test(opts.effort)) {

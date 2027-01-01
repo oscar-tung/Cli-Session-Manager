@@ -19,19 +19,25 @@ export function killTree(child: ChildProcess): Promise<void> {
       execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => resolve())
       return
     }
-    try {
+    const sendSig = (sig: NodeJS.Signals) => {
       if (child.pid) {
         try {
-          process.kill(-child.pid, 'SIGTERM')
+          process.kill(-child.pid, sig)
+          return
         } catch {
-          child.kill('SIGTERM')
+          /* 非 process group leader 時退回直接終止 */
         }
-      } else {
-        child.kill('SIGTERM')
       }
-    } catch {
-      /* 已結束 */
+      try {
+        child.kill(sig)
+      } catch {
+        /* 已結束 */
+      }
     }
+    sendSig('SIGTERM')
+    setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) sendSig('SIGKILL')
+    }, 2000).unref()
     resolve()
   })
 }
@@ -98,9 +104,9 @@ export function execFileWithKillTree(
       stderr = append(stderr, d)
     })
     child.on('error', (err) => done(err))
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (timedOut) return
-      done(undefined, code ?? 0)
+      done(undefined, code ?? (signal ? 1 : 0))
     })
   })
 }

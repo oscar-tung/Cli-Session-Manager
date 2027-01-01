@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { UpdateInfo, UpdateMethod } from '../shared/types'
 import { launchInSystemTerminal, shQuote } from './terminal'
 import { SAFE_VERSION } from './validate'
@@ -103,6 +103,7 @@ function windowsScript(command: string, latest: string): string {
     '"%SYS%\\timeout.exe" /t 1 /nobreak >nul',
     'goto wait',
     ':update',
+    'call scoop update',
     `call ${command}`,
     `if not exist "${appRoot}\\${latest}\\${APP_EXE}" goto fail`,
     `start "" "${appRoot}\\current\\${APP_EXE}"`,
@@ -125,7 +126,7 @@ function posixScript(method: UpdateMethod, latest: string): string {
     return [
       t('echo "等待 CLI Session Manager 關閉..."'),
       wait,
-      `brew upgrade --cask cli-session-manager || { ${fail}; }`,
+      `brew update && brew upgrade --cask cli-session-manager || { ${fail}; }`,
       `v=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" ${shQuote(appPath)}/Contents/Info.plist 2>/dev/null)`,
       `[ "$v" = "${latest}" ] || { ${fail}; }`,
       `open ${shQuote(appPath)}`,
@@ -133,12 +134,13 @@ function posixScript(method: UpdateMethod, latest: string): string {
     ].join('\n')
   }
   const bin = process.env.APPIMAGE ?? ''
+  const binDir = dirname(bin)
   const url = `https://raw.githubusercontent.com/${REPO}/main/scripts/install-linux.sh`
   return [
     t('echo "等待 CLI Session Manager 關閉..."'),
     wait,
-    // 先下載再執行，避免 curl 失敗時 `curl | sh` 仍回傳成功
-    `tmp=$(mktemp) && curl -fsSL ${url} -o "$tmp" && sh "$tmp" --version v${latest} || { ${fail}; }`,
+    // 先下載再執行，避免 curl 失敗時 `curl | sh` 仍回傳成功；並強制寫回目前 AppImage 所在目錄
+    `tmp=$(mktemp) && curl -fsSL ${url} -o "$tmp" && XDG_BIN_HOME=${shQuote(binDir)} sh "$tmp" --version v${latest} || { ${fail}; }`,
     // 安裝腳本使用 set -eu，下載或驗證失敗都會回傳非 0；這裡再確認檔案確實在位
     `[ -x ${shQuote(bin)} ] || { ${fail}; }`,
     // 脫離終端機的 session，關閉終端機時 App 不會跟著被結束
@@ -162,17 +164,28 @@ export async function runUpdate(): Promise<boolean> {
   if (process.platform === 'win32') {
     const file = join(dir, 'update.cmd')
     await writeFile(file, windowsScript(command, latest), 'utf8')
-    // 自行組好命令列（不讓 Node 跳脫引號），開一個新的主控台視窗執行腳本
-    spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', `start "CLI Session Manager" cmd.exe /d /c "${file}"`], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      windowsVerbatimArguments: true
-    }).unref()
+    if (command.includes(' -g')) {
+      // 全域安裝（ProgramData）需要管理員權限
+      const psFile = file.replace(/'/g, "''")
+      spawn(
+        'powershell.exe',
+        ['-NoProfile', '-Command', `Start-Process cmd.exe -Verb RunAs -ArgumentList '/d','/c','"${psFile}"'`],
+        { detached: true, stdio: 'ignore', windowsHide: true }
+      ).unref()
+    } else {
+      // 自行組好命令列（不讓 Node 跳脫引號），開一個新的主控台視窗執行腳本
+      spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', `start "CLI Session Manager" cmd.exe /d /c "${file}"`], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        windowsVerbatimArguments: true
+      }).unref()
+    }
   } else {
     const file = join(dir, 'update.sh')
     await writeFile(file, posixScript(method, latest), { mode: 0o755 })
-    await launchInSystemTerminal(`bash ${shQuote(file)}`, undefined, { closeWhenDone: true })
+    const launched = await launchInSystemTerminal(`bash ${shQuote(file)}`, undefined, { closeWhenDone: true })
+    if (!launched) return false
   }
   setTimeout(() => app.quit(), 300)
   return true

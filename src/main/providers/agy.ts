@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatMessage, SessionInfo } from '../../shared/types'
+import { extractLeadingFileRefs } from '../../shared/fileRefs'
 import { resolveCliBinary } from '../cliDetect'
 import { agyDir } from '../cliPaths'
 import { execFileWithKillTree } from '../procUtil'
@@ -114,12 +115,16 @@ export async function loadAgyTranscript(id: string): Promise<{ messages: ChatMes
 
     if (o.type === 'USER_INPUT' && o.source === 'USER_EXPLICIT' && typeof o.content === 'string') {
       const userReq = extractAgyUserRequest(o.content)
-      if (!userReq) continue
+      const imageCount = Array.isArray(o.images) ? o.images.length : Array.isArray(o.attachments) ? o.attachments.length : 0
+      if (!userReq && !imageCount) continue
+      const parsed = userReq ? extractLeadingFileRefs(userReq) : { files: [], text: '' }
       currentAssistant = null
       messages.push({
         id: `agy-u-${o.step_index ?? messages.length}`,
         role: 'user',
-        text: userReq,
+        text: parsed.text,
+        files: parsed.files.length > 0 ? parsed.files : undefined,
+        imageCount: imageCount || undefined,
         timestamp: o.created_at ? new Date(o.created_at).getTime() : undefined
       })
     } else if (o.type === 'PLANNER_RESPONSE') {

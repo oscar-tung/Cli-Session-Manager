@@ -342,6 +342,7 @@ function ComposerOptions() {
   const defEffort = activeModel?.defaultEffort || cap?.defaultEffort
   const orchSel = orch ? resolveOrchSelection(cap, c.orchestrator) : undefined
   const orchOpen = drawerId === 'orchestrator' || drawerId === 'model'
+  const modeLabel = cap?.modes.find((m) => m.id === mode)?.name ?? mode
 
   return (
     <>
@@ -390,7 +391,7 @@ function ComposerOptions() {
         data-mode-kind={modeKind(mode)}
         onClick={() => (drawerId === 'mode' ? closeDrawer() : void openModeDrawer(c))}
       >
-        mode: {mode}
+        mode: {modeLabel}
       </span>
     </>
   )

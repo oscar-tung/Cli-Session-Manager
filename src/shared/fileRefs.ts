@@ -10,13 +10,19 @@ function looksLikeFilePath(token: string): boolean {
  * 2. `@<路徑>`（需包含路徑分隔符或以磁碟機／`~/`／`/`／`./`／`../` 開頭）
  * 3. 獨立引號包住的絕對路徑（`"C:\..."`、`"/Users/..."`、`'/Users/...'`）
  */
+const IS_CASE_INSENSITIVE = typeof process !== 'undefined' && (process.platform === 'win32' || process.platform === 'darwin')
+
+export function filePathKey(p: string): string {
+  return IS_CASE_INSENSITIVE ? p.toLowerCase() : p
+}
+
 export function extractLeadingFileRefs(rawText: string): { files: string[]; text: string } {
   const files: string[] = []
   const seen = new Set<string>()
   const addFile = (p: string) => {
     const clean = p.trim()
     if (!clean) return
-    const key = clean.toLowerCase()
+    const key = filePathKey(clean)
     if (seen.has(key)) return
     seen.add(key)
     files.push(clean)
